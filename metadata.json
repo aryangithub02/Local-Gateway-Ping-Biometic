@@ -1,0 +1,6 @@
+{
+  "name": "PushCommKey Research",
+  "description": "Phase 1 local HTTP ADMS diagnostic server and request inspector for eSSL biometric attendance devices.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
