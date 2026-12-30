@@ -346,7 +346,7 @@ test('Ping outage never blocks ADMS ingestion or drops locally processed events,
       const healthText = await (await fetch(`${appUrl}/health`)).text();
       assert.equal(healthText.includes('hidden-ping-token'), false);
       const health = JSON.parse(healthText);
-      assert.equal(health.phase, 5);
+      assert.ok(health.phase >= 5);
       assert.equal(health.worker.running, true);
       assert.equal(health.deliveryWorker.running, true);
       assert.equal(health.ping.enabled, true);

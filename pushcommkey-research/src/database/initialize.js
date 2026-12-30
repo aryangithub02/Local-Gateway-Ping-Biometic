@@ -3,8 +3,10 @@
 const migration001 = require('./migrations/001_initial_schema');
 const migration002 = require('./migrations/002_event_processing_columns');
 const migration003 = require('./migrations/003_cloud_delivery_columns');
+const migration004 = require('./migrations/004_device_registry_columns');
+const migration005 = require('./migrations/005_gateway_operations_tables');
 
-const MIGRATIONS = [migration001, migration002, migration003];
+const MIGRATIONS = [migration001, migration002, migration003, migration004, migration005];
 
 /**
  * Initialize SQLite schema and apply pending migrations atomically.

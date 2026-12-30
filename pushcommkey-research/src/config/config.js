@@ -2,6 +2,7 @@
 
 const dotenv = require('dotenv');
 const path = require('path');
+const { parseDeviceEnvConfig } = require('../devices/schemas/deviceConfiguration');
 
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 
@@ -304,6 +305,8 @@ function buildConfig(env = process.env) {
 
   const pingConfig = buildPingConfig(env, isProduction);
   const pingWorkerConfig = buildPingWorkerConfig(env, pingConfig);
+  const diagnosticsToken = env.DIAGNOSTICS_API_TOKEN ? String(env.DIAGNOSTICS_API_TOKEN).trim() : '';
+  const defaultDevice = parseDeviceEnvConfig(env);
 
   return {
     host: env.HOST && env.HOST.trim() !== '' ? env.HOST.trim() : DEFAULT_HOST,
@@ -324,6 +327,10 @@ function buildConfig(env = process.env) {
     worker: buildWorkerConfig(env),
     ping: pingConfig,
     pingWorker: pingWorkerConfig,
+    diagnostics: {
+      token: diagnosticsToken,
+    },
+    defaultDevice,
     logging: {
       printRequests: parseBoolean(env.LOG_REQUESTS, true, 'LOG_REQUESTS'),
       printAuthEvents: parseBoolean(env.LOG_AUTH_EVENTS, true, 'LOG_AUTH_EVENTS'),

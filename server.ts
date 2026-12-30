@@ -1,7 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
 import type {NextFunction, Request, Response} from 'express';
-import fs from 'node:fs';
 import {createRequire} from 'node:module';
 import http from 'node:http';
 import path from 'node:path';
@@ -11,48 +10,34 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const require = createRequire(import.meta.url);
 
-interface AdmsLogEntry {
-  id: string;
-  timestamp: string;
-  method: string;
-  url: string;
-  path: string;
-  endpoint: string;
-  clientIp: string;
-  deviceSerial: string | null;
-  contentType: string;
-  headers: Record<string, string | string[]>;
-  redactedHeaderKeys: string[];
-  query: Record<string, unknown>;
-  rawBody: unknown;
-  rawBodyByteLength: number;
-  parsedBody: unknown;
-  body: unknown;
-  authFieldLocations: {inHeaders: string[]; inQuery: string[]; inBody: string[]};
-  statusCode: number | null;
-  responseStatus: number | null;
-  responseBody: unknown;
-  durationMs: number | null;
-}
-
 interface RequestLoggerInstance {
   middleware: (req: Request, res: Response, next: NextFunction) => void;
-  getLogs: () => AdmsLogEntry[];
-  clearLogs: () => void;
 }
 
-// Reuse the exact standalone CommonJS modules so preview and standalone server behave identically.
+// Reuse the standalone CommonJS gateway modules directly so preview and production share identical behavior.
 const {createRequestLogger, sanitizeUrlForLogging} = require('./pushcommkey-research/src/middleware/requestLogger.js') as {
   createRequestLogger: (options?: {
     maxEntries?: number;
     printToConsole?: boolean;
     shouldLog?: (req: Request) => boolean;
+    onFinalize?: (entry: Record<string, unknown>) => void;
   }) => RequestLoggerInstance;
   sanitizeUrlForLogging: (rawUrl: string) => string;
 };
 
 const {createAdmsRouter} = require('./pushcommkey-research/src/routes/admsRoutes.js') as {
-  createAdmsRouter: (options?: {eventService?: unknown}) => express.Router;
+  createAdmsRouter: (options?: {eventService?: unknown; deviceManager?: unknown}) => express.Router;
+};
+
+const {createDashboardRouter} = require('./pushcommkey-research/src/routes/dashboardRoutes.js') as {
+  createDashboardRouter: (options: {
+    operationsService: unknown;
+    deviceRegistrationService: unknown;
+    eventService: unknown;
+    eventRepository: unknown;
+    liveEventBus: unknown;
+    config: Record<string, unknown>;
+  }) => express.Router;
 };
 
 const {createDatabaseConnection} = require('./pushcommkey-research/src/database/connection.js') as {
@@ -86,12 +71,48 @@ const {EventService} = require('./pushcommkey-research/src/services/eventService
   ) => unknown;
 };
 
-const {EventParserRegistry} = require('./pushcommkey-research/src/parsers/eventParser.js') as {
-  EventParserRegistry: new (parsers: unknown[]) => unknown;
+const {LiveEventBus} = require('./pushcommkey-research/src/services/liveEventBus.js') as {
+  LiveEventBus: new () => unknown;
 };
 
-const {SyntheticDevEventParser} = require('./pushcommkey-research/src/parsers/syntheticDevParser.js') as {
-  SyntheticDevEventParser: new () => unknown;
+const {GatewayOperationsService} = require('./pushcommkey-research/src/services/gatewayOperationsService.js') as {
+  GatewayOperationsService: new (options: Record<string, unknown>) => {
+    recordCommunicationLog: (entry: Record<string, unknown>) => unknown;
+  };
+};
+
+const {createDefaultEventParserRegistry} = require('./pushcommkey-research/src/devices/parsers/devicePayloadParser.js') as {
+  createDefaultEventParserRegistry: () => unknown;
+};
+
+const {DeviceAdapterRegistry} = require('./pushcommkey-research/src/devices/deviceRegistry.js') as {
+  DeviceAdapterRegistry: new (adapters?: unknown[]) => {
+    listAdapters: () => unknown[];
+  };
+};
+
+const {DeviceManager} = require('./pushcommkey-research/src/devices/deviceManager.js') as {
+  DeviceManager: new (options: {
+    adapterRegistry: unknown;
+    registrationService: unknown;
+    parserRegistry?: unknown;
+  }) => {
+    shutdown: () => Promise<void>;
+  };
+};
+
+const {AdmsDeviceAdapter} = require('./pushcommkey-research/src/devices/adapters/admsDeviceAdapter.js') as {
+  AdmsDeviceAdapter: new (options?: {parserRegistry?: unknown}) => unknown;
+};
+
+const {TcpDeviceAdapter} = require('./pushcommkey-research/src/devices/adapters/tcpDeviceAdapter.js') as {
+  TcpDeviceAdapter: new (options?: {defaultTimeoutMs?: number}) => unknown;
+};
+
+const {DeviceRegistrationService} = require('./pushcommkey-research/src/devices/services/deviceRegistrationService.js') as {
+  DeviceRegistrationService: new (connection: unknown) => {
+    listDevices: () => unknown[];
+  };
 };
 
 const {EventProcessingWorker} = require('./pushcommkey-research/src/workers/eventProcessingWorker.js') as {
@@ -144,52 +165,10 @@ const {PingDeliveryWorker} = require('./pushcommkey-research/src/workers/pingDel
 };
 
 const PROJECT_ROOT = path.resolve(__dirname, 'pushcommkey-research');
-const ALLOWED_PROJECT_FILES = [
-  'package.json',
-  '.env',
-  '.env.example',
-  '.gitignore',
-  'src/config/config.js',
-  'src/database/connection.js',
-  'src/database/initialize.js',
-  'src/database/migrations/001_initial_schema.js',
-  'src/database/migrations/002_event_processing_columns.js',
-  'src/database/migrations/003_cloud_delivery_columns.js',
-  'src/integrations/ping/deliverySerializer.js',
-  'src/integrations/ping/pingClient.js',
-  'src/integrations/ping/mockPingServer.js',
-  'src/middleware/requestLogger.js',
-  'src/middleware/authenticationMiddleware.js',
-  'src/parsers/eventParser.js',
-  'src/parsers/syntheticDevParser.js',
-  'src/routes/admsRoutes.js',
-  'src/repositories/eventRepository.js',
-  'src/services/keyManagementService.js',
-  'src/services/eventService.js',
-  'src/services/credentialExtractor/credentialExtractor.js',
-  'src/services/credentialExtractor/developmentExtractor.js',
-  'src/storage/keyStorage.js',
-  'src/storage/sqliteKeyStorage.js',
-  'src/utils/authenticationErrors.js',
-  'src/workers/eventProcessingWorker.js',
-  'src/workers/pingDeliveryWorker.js',
-  'src/server.js',
-  'tests/keyManagement.test.js',
-  'tests/authentication.test.js',
-  'tests/eventStorage.test.js',
-  'tests/eventLifecycle.test.js',
-  'tests/eventParser.test.js',
-  'tests/eventWorker.test.js',
-  'tests/pingClient.test.js',
-  'tests/pingDeliveryWorker.test.js',
-  'README.md',
-  'docs/phase2-protocol-research.md',
-  'docs/phase5-ping-integration.md',
-] as const;
-
 const PORT = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const NODE_ENV = process.env.NODE_ENV || 'development';
+const IS_PRODUCTION = NODE_ENV === 'production';
 const BODY_LIMIT = '1mb';
 
 function hasNoContentType(req: http.IncomingMessage): boolean {
@@ -197,70 +176,36 @@ function hasNoContentType(req: http.IncomingMessage): boolean {
   return header === undefined || String(header).trim() === '';
 }
 
-function captureRawBody(req: http.IncomingMessage & {rawBodyBuffer?: Buffer}, _res: http.ServerResponse, buf: Buffer): void {
+function captureRawBody(
+  req: http.IncomingMessage & {rawBodyBuffer?: Buffer},
+  _res: http.ServerResponse,
+  buf: Buffer,
+): void {
   if (Buffer.isBuffer(buf) && buf.length > 0) {
     req.rawBodyBuffer = Buffer.from(buf);
   }
 }
 
-function isDiagnosticRoute(req: Request): boolean {
+function isAdmsRoute(req: Request): boolean {
   const pathname = (req.originalUrl || req.url).split('?')[0];
-  return pathname === '/health' || pathname.startsWith('/iclock');
-}
-
-function readStandaloneProjectFiles(): Array<{path: string; content: string; sizeBytes: number}> {
-  const files: Array<{path: string; content: string; sizeBytes: number}> = [];
-
-  for (const relativePath of ALLOWED_PROJECT_FILES) {
-    const resolvedPath = path.resolve(PROJECT_ROOT, relativePath);
-    if (!resolvedPath.startsWith(PROJECT_ROOT + path.sep)) {
-      continue;
-    }
-
-    if (!fs.existsSync(resolvedPath)) {
-      continue;
-    }
-
-    const content = fs.readFileSync(resolvedPath, 'utf8');
-    files.push({
-      path: `pushcommkey-research/${relativePath}`,
-      content,
-      sizeBytes: Buffer.byteLength(content, 'utf8'),
-    });
-  }
-
-  return files;
+  return pathname.startsWith('/iclock');
 }
 
 async function startServer(): Promise<void> {
   const app = express();
-  const requestLogger = createRequestLogger({
-    maxEntries: 100,
-    printToConsole: true,
-    shouldLog: isDiagnosticRoute,
-  });
-
-  app.disable('x-powered-by');
-  app.set('trust proxy', true);
-
-  // Register logger BEFORE body parsers so malformed (400) and oversized (413) requests are still logged.
-  app.use(requestLogger.middleware);
-
-  // Body parsers matching standalone PushCommKey Research configuration.
-  app.use(express.json({limit: BODY_LIMIT, verify: captureRawBody}));
-  app.use(express.urlencoded({extended: true, limit: BODY_LIMIT, verify: captureRawBody}));
-  app.use(express.text({type: 'text/*', limit: BODY_LIMIT, verify: captureRawBody}));
-  app.use(express.raw({type: 'application/octet-stream', limit: BODY_LIMIT, verify: captureRawBody}));
-  app.use('/iclock', express.text({type: hasNoContentType, limit: BODY_LIMIT, verify: captureRawBody}));
+  const dbPath = path.join(PROJECT_ROOT, 'data', 'gateway.sqlite');
+  const backupDir = path.join(PROJECT_ROOT, 'data', 'backups');
 
   const dbConnection = createDatabaseConnection({
-    path: path.join(PROJECT_ROOT, 'data', 'workbench.sqlite'),
+    path: dbPath,
     busyTimeoutMs: 5000,
     walMode: true,
     foreignKeys: true,
   });
   initializeDatabase(dbConnection);
-  const eventService = new EventService(new EventRepository(dbConnection), {
+
+  const eventRepository = new EventRepository(dbConnection);
+  const eventService = new EventService(eventRepository, {
     maxRetries: 5,
     retryBaseDelayMs: 1000,
     retryMaxDelayMs: 60000,
@@ -270,7 +215,20 @@ async function startServer(): Promise<void> {
     deliveryRetryMaxDelayMs:
       Number.parseInt(process.env.PING_WORKER_RETRY_MAX_DELAY_MS || '60000', 10) || 60000,
   });
-  const parserRegistry = new EventParserRegistry([new SyntheticDevEventParser()]);
+  const parserRegistry = createDefaultEventParserRegistry();
+  const deviceRegistrationService = new DeviceRegistrationService(dbConnection);
+  const deviceAdapterRegistry = new DeviceAdapterRegistry([
+    new AdmsDeviceAdapter({parserRegistry}),
+    new TcpDeviceAdapter({
+      defaultTimeoutMs: Number.parseInt(process.env.DEVICE_CONNECTION_TIMEOUT_MS || '5000', 10) || 5000,
+    }),
+  ]);
+  const deviceManager = new DeviceManager({
+    adapterRegistry: deviceAdapterRegistry,
+    registrationService: deviceRegistrationService,
+    parserRegistry,
+  });
+
   const eventWorker = new EventProcessingWorker({
     eventService,
     parserRegistry,
@@ -286,16 +244,17 @@ async function startServer(): Promise<void> {
   });
 
   const pingApiEnabled = process.env.PING_API_ENABLED === 'true';
-  const pingMode = (process.env.PING_API_MODE || (NODE_ENV === 'production' ? 'https' : 'mock')).toLowerCase();
+  const pingMode = (process.env.PING_API_MODE || (IS_PRODUCTION ? 'https' : 'mock')).toLowerCase();
   const pingBaseUrl = (process.env.PING_API_BASE_URL || '').trim();
   const pingToken = (process.env.PING_API_TOKEN || '').trim();
   const pingWorkerEnabled = pingApiEnabled && process.env.PING_WORKER_ENABLED === 'true';
+  const diagnosticsToken = (process.env.DIAGNOSTICS_API_TOKEN || '').trim();
 
   const pingClient = new PingApiClient({
     baseUrl: pingBaseUrl,
     ingestPath: process.env.PING_API_INGEST_PATH || '/api/v1/attendance/events',
     mode: pingMode,
-    isProduction: NODE_ENV === 'production',
+    isProduction: IS_PRODUCTION,
     token: pingToken,
     timeoutMs: Number.parseInt(process.env.PING_API_TIMEOUT_MS || '5000', 10) || 5000,
   });
@@ -315,6 +274,76 @@ async function startServer(): Promise<void> {
     logEvents: true,
   });
 
+  const liveEventBus = new LiveEventBus();
+  const gatewayConfig = {
+    nodeEnv: NODE_ENV,
+    isProduction: IS_PRODUCTION,
+    host: HOST,
+    port: PORT,
+    bodyLimit: BODY_LIMIT,
+    database: {
+      path: dbPath,
+      busyTimeoutMs: 5000,
+      walMode: true,
+      foreignKeys: true,
+    },
+    auth: {
+      enabled: process.env.AUTH_ENABLED === 'true' || IS_PRODUCTION,
+    },
+    diagnostics: {
+      token: diagnosticsToken,
+    },
+    logging: {
+      printRequests: process.env.LOG_REQUESTS !== 'false',
+    },
+    worker: {
+      enabled: process.env.EVENT_WORKER_ENABLED !== 'false',
+      pollIntervalMs: Number.parseInt(process.env.EVENT_WORKER_POLL_INTERVAL_MS || '1000', 10) || 1000,
+      batchSize: Number.parseInt(process.env.EVENT_WORKER_BATCH_SIZE || '10', 10) || 10,
+      concurrency: Number.parseInt(process.env.EVENT_WORKER_CONCURRENCY || '2', 10) || 2,
+    },
+    ping: {
+      enabled: pingApiEnabled,
+      mode: pingMode,
+      baseUrl: pingBaseUrl,
+      ingestPath: process.env.PING_API_INGEST_PATH || '/api/v1/attendance/events',
+      token: pingToken,
+      timeoutMs: Number.parseInt(process.env.PING_API_TIMEOUT_MS || '5000', 10) || 5000,
+    },
+    pingWorker: {
+      enabled: pingWorkerEnabled,
+      pollIntervalMs: Number.parseInt(process.env.PING_WORKER_POLL_INTERVAL_MS || '2000', 10) || 2000,
+      maxRetries: Number.parseInt(process.env.PING_WORKER_MAX_RETRIES || '5', 10) || 5,
+    },
+  };
+
+  const operationsService = new GatewayOperationsService({
+    databaseConnection: dbConnection,
+    eventRepository,
+    eventService,
+    deviceRegistrationService,
+    deviceAdapterRegistry,
+    deviceManager,
+    eventWorker,
+    pingDeliveryWorker,
+    config: gatewayConfig,
+    liveEventBus,
+    backupDir,
+  });
+
+  const requestLogger = createRequestLogger({
+    maxEntries: 200,
+    printToConsole: process.env.LOG_REQUESTS !== 'false',
+    shouldLog: isAdmsRoute,
+    onFinalize: (entry) => {
+      try {
+        operationsService.recordCommunicationLog(entry);
+      } catch {
+        // Never crash server if logging encounters a closed connection during shutdown.
+      }
+    },
+  });
+
   try {
     eventWorker.start();
     if (pingWorkerEnabled) {
@@ -326,14 +355,24 @@ async function startServer(): Promise<void> {
     throw error;
   }
 
-  // Health endpoint (reports SQLite, workers, and non-secret Ping config status).
+  app.disable('x-powered-by');
+  app.set('trust proxy', true);
+
+  app.use(requestLogger.middleware);
+
+  app.use(express.json({limit: BODY_LIMIT, verify: captureRawBody}));
+  app.use(express.urlencoded({extended: true, limit: BODY_LIMIT, verify: captureRawBody}));
+  app.use(express.text({type: 'text/*', limit: BODY_LIMIT, verify: captureRawBody}));
+  app.use(express.raw({type: 'application/octet-stream', limit: BODY_LIMIT, verify: captureRawBody}));
+  app.use('/iclock', express.text({type: hasNoContentType, limit: BODY_LIMIT, verify: captureRawBody}));
+
+  // Public health endpoint (non-secret status only).
   app.get('/health', (_req: Request, res: Response) => {
     const workerStatus = eventWorker.getStatus();
     const deliveryStatus = pingDeliveryWorker.getStatus();
     res.status(200).json({
       status: 'ok',
-      service: 'pushcommkey-research',
-      phase: 5,
+      service: 'biometric-gateway',
       environment: NODE_ENV,
       database: {
         status: 'connected',
@@ -355,59 +394,45 @@ async function startServer(): Promise<void> {
         configured: Boolean(pingBaseUrl),
         tokenConfigured: Boolean(pingToken),
       },
+      devices: {
+        adapters: deviceAdapterRegistry.listAdapters(),
+        registeredCount: deviceRegistrationService.listDevices().length,
+      },
       timestamp: new Date().toISOString(),
     });
   });
 
-  // ADMS-compatible endpoints backed by durable SQLite event reception.
-  app.use('/iclock', createAdmsRouter({eventService}));
-
-  // Unknown /iclock/* probes return structured JSON 404 for protocol testing.
-  app.use('/iclock', (req: Request, res: Response) => {
-    res.status(404).json({
-      error: 'Not Found',
-      message: `No ADMS route matches ${req.method} ${req.originalUrl || req.url}`,
-    });
-  });
-
-  // Workbench API: fetch in-memory captured request logs.
-  app.get('/api/logs', (_req: Request, res: Response) => {
-    const logs = requestLogger.getLogs();
-    res.status(200).json({
-      logs,
-      total: logs.length,
-      server: {
-        standaloneHost: '0.0.0.0',
-        standalonePort: 8080,
-        previewPort: PORT,
-        nodeVersion: process.version,
-        bodyLimit: BODY_LIMIT,
-      },
-    });
-  });
-
-  // Workbench API: clear in-memory captured request logs.
-  app.delete('/api/logs', (_req: Request, res: Response) => {
-    requestLogger.clearLogs();
-    res.status(200).json({cleared: true});
-  });
-
-  // Workbench API: read allowlisted standalone project files (read-only).
-  app.get('/api/project-files', (_req: Request, res: Response) => {
-    res.status(200).json({
-      files: readStandaloneProjectFiles(),
-    });
-  });
+  // Operational dashboard REST + SSE API.
+  app.use(
+    '/api/v1',
+    createDashboardRouter({
+      operationsService,
+      deviceRegistrationService,
+      eventService,
+      eventRepository,
+      liveEventBus,
+      config: gatewayConfig,
+    }),
+  );
 
   // Unknown /api/* routes return JSON 404.
   app.use('/api', (req: Request, res: Response) => {
     res.status(404).json({
       error: 'Not Found',
-      message: `No API route matches ${req.method} ${req.originalUrl || req.url}`,
+      message: `No API route matches ${req.method} ${sanitizeUrlForLogging(req.originalUrl || req.url)}`,
     });
   });
 
-  // Global error handler for malformed JSON, oversized payloads, and unexpected errors.
+  // ADMS device ingestion endpoints.
+  app.use('/iclock', createAdmsRouter({eventService, deviceManager}));
+  app.use('/iclock', (req: Request, res: Response) => {
+    res.status(404).json({
+      error: 'Not Found',
+      message: `No ADMS route matches ${req.method} ${sanitizeUrlForLogging(req.originalUrl || req.url)}`,
+    });
+  });
+
+  // Global error handler.
   app.use(
     (
       err: Error & {status?: number; statusCode?: number; type?: string; body?: unknown},
@@ -459,7 +484,7 @@ async function startServer(): Promise<void> {
   );
 
   // Mount Vite middleware in development, or serve built static files in production.
-  if (NODE_ENV !== 'production') {
+  if (!IS_PRODUCTION) {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
       server: {middlewareMode: true},
@@ -475,7 +500,7 @@ async function startServer(): Promise<void> {
   }
 
   const server = app.listen(PORT, HOST, () => {
-    console.log(`PushCommKey Research workbench listening on http://${HOST}:${PORT} [${NODE_ENV}]`);
+    console.log(`Local Biometric Gateway listening on http://${HOST}:${PORT} [${NODE_ENV}]`);
   });
 
   let shuttingDown = false;
@@ -484,10 +509,14 @@ async function startServer(): Promise<void> {
       return;
     }
     shuttingDown = true;
-    console.log(`Received ${signal}; shutting down workbench gracefully...`);
+    console.log(`Received ${signal}; shutting down gateway gracefully...`);
     server.close(async () => {
       try {
-        await Promise.allSettled([eventWorker.stop(), pingDeliveryWorker.stop()]);
+        await Promise.allSettled([
+          eventWorker.stop(),
+          pingDeliveryWorker.stop(),
+          deviceManager.shutdown(),
+        ]);
       } finally {
         dbConnection.close();
         process.exit(0);
@@ -502,6 +531,6 @@ async function startServer(): Promise<void> {
 
 startServer().catch((error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
-  console.error(`Failed to start server: ${message}`);
+  console.error(`Failed to start gateway server: ${message}`);
   process.exit(1);
 });

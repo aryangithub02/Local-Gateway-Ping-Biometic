@@ -1,6 +1,7 @@
 'use strict';
 
 const http = require('http');
+const crypto = require('crypto');
 const express = require('express');
 const baseConfig = require('./config/config');
 const { createDatabaseConnection } = require('./database/connection');
@@ -8,15 +9,22 @@ const { initializeDatabase, checkDatabaseHealth } = require('./database/initiali
 const { createRequestLogger, sanitizeUrlForLogging } = require('./middleware/requestLogger');
 const { createAuthenticationMiddleware } = require('./middleware/authenticationMiddleware');
 const { createAdmsRouter } = require('./routes/admsRoutes');
+const { createDashboardRouter } = require('./routes/dashboardRoutes');
 const { createKeyStorage } = require('./storage/keyStorage');
 const { EventRepository } = require('./repositories/eventRepository');
 const { KeyManagementService } = require('./services/keyManagementService');
 const { EventService } = require('./services/eventService');
-const { EventParserRegistry } = require('./parsers/eventParser');
-const { SyntheticDevEventParser } = require('./parsers/syntheticDevParser');
+const { LiveEventBus } = require('./services/liveEventBus');
+const { GatewayOperationsService } = require('./services/gatewayOperationsService');
 const { EventProcessingWorker } = require('./workers/eventProcessingWorker');
 const { PingApiClient } = require('./integrations/ping/pingClient');
 const { PingDeliveryWorker } = require('./workers/pingDeliveryWorker');
+const { DeviceAdapterRegistry } = require('./devices/deviceRegistry');
+const { DeviceManager } = require('./devices/deviceManager');
+const { AdmsDeviceAdapter } = require('./devices/adapters/admsDeviceAdapter');
+const { TcpDeviceAdapter } = require('./devices/adapters/tcpDeviceAdapter');
+const { DeviceRegistrationService } = require('./devices/services/deviceRegistrationService');
+const { createDefaultEventParserRegistry } = require('./devices/parsers/devicePayloadParser');
 const { createCredentialExtractor } = require('./services/credentialExtractor/credentialExtractor');
 // Register the built-in development-only extractor strategy.
 require('./services/credentialExtractor/developmentExtractor');
@@ -97,7 +105,48 @@ function createApp(overrides = {}) {
           deliveryRetryMaxDelayMs: pingWorkerConfig.retryMaxDelayMs,
         });
   const eventParserRegistry =
-    overrides.eventParserRegistry || new EventParserRegistry([new SyntheticDevEventParser()]);
+    overrides.eventParserRegistry || createDefaultEventParserRegistry();
+
+  // Initialize Phase 6 device registration service, protocol adapters, and device manager.
+  const deviceRegistrationService =
+    overrides.deviceRegistrationService || new DeviceRegistrationService(databaseConnection);
+  const deviceAdapterRegistry =
+    overrides.deviceAdapterRegistry ||
+    new DeviceAdapterRegistry([
+      new AdmsDeviceAdapter({ parserRegistry: eventParserRegistry }),
+      new TcpDeviceAdapter({
+        defaultTimeoutMs:
+          appConfig.defaultDevice && appConfig.defaultDevice.networkConfig
+            ? appConfig.defaultDevice.networkConfig.connectionTimeoutMs || 5000
+            : 5000,
+        connector: overrides.tcpConnector || null,
+        logEvents: overrides.logTcpEvents !== undefined ? overrides.logTcpEvents : true,
+        onLog: overrides.onTcpLog,
+      }),
+    ]);
+  const deviceManager =
+    overrides.deviceManager ||
+    new DeviceManager({
+      adapterRegistry: deviceAdapterRegistry,
+      registrationService: deviceRegistrationService,
+      parserRegistry: eventParserRegistry,
+    });
+
+  if (appConfig.defaultDevice && overrides.registerDefaultDevice !== false) {
+    const existingById = deviceRegistrationService.getDeviceById(appConfig.defaultDevice.deviceId);
+    const existingBySerial = deviceRegistrationService.getDeviceBySerial(
+      appConfig.defaultDevice.serialNumber
+    );
+    if (!existingById && !existingBySerial) {
+      try {
+        deviceRegistrationService.registerDevice(appConfig.defaultDevice);
+      } catch (error) {
+        if (!String(error.message || '').includes('already registered')) {
+          throw error;
+        }
+      }
+    }
+  }
   const eventWorker =
     overrides.eventWorker !== undefined
       ? overrides.eventWorker
@@ -196,12 +245,39 @@ function createApp(overrides = {}) {
     onAuthEvent: overrides.onAuthEvent,
   });
 
+  const liveEventBus = overrides.liveEventBus || new LiveEventBus();
+  const operationsService =
+    overrides.operationsService ||
+    new GatewayOperationsService({
+      databaseConnection,
+      eventRepository,
+      eventService,
+      deviceRegistrationService,
+      deviceAdapterRegistry,
+      deviceManager,
+      eventWorker,
+      pingDeliveryWorker,
+      config: appConfig,
+      liveEventBus,
+      backupDir: overrides.backupDir,
+    });
+
   const requestLogger = createRequestLogger({
     maxEntries: appConfig.maxInMemoryLogs,
     printToConsole:
       overrides.printToConsole !== undefined
         ? overrides.printToConsole
         : appConfig.logging.printRequests,
+    onFinalize: (entry) => {
+      // Persist ADMS / diagnostic traffic into SQLite communication_logs (skip noisy /api/v1 & /health polling).
+      if (entry && entry.endpoint && entry.endpoint.startsWith('/iclock')) {
+        try {
+          operationsService.recordCommunicationLog(entry);
+        } catch {
+          // Never crash server if SQLite closes mid-request.
+        }
+      }
+    },
   });
 
   app.disable('x-powered-by');
@@ -242,7 +318,7 @@ function createApp(overrides = {}) {
     res.status(statusCode).json({
       status: dbHealth.ok ? 'ok' : 'degraded',
       service: 'pushcommkey-research',
-      phase: 5,
+      phase: 6,
       environment: appConfig.nodeEnv,
       authEnabled: appConfig.auth.enabled,
       database: {
@@ -265,12 +341,83 @@ function createApp(overrides = {}) {
         configured: Boolean(pingConfig.baseUrl),
         tokenConfigured: Boolean(pingConfig.token),
       },
+      devices: {
+        adapters: deviceAdapterRegistry.listAdapters(),
+        registeredCount: dbHealth.ok ? deviceRegistrationService.listDevices().length : null,
+      },
       timestamp: new Date().toISOString(),
     });
   });
 
+  // Protected device diagnostics endpoint (fails closed in production if token is unset).
+  app.get('/devices/:deviceId/status', (req, res) => {
+    const configuredToken =
+      appConfig.diagnostics && typeof appConfig.diagnostics.token === 'string'
+        ? appConfig.diagnostics.token.trim()
+        : '';
+
+    if (!configuredToken) {
+      if (appConfig.isProduction) {
+        return res.status(403).json({
+          error: 'Forbidden',
+          code: 'DIAGNOSTICS_DISABLED',
+          message: 'Diagnostics endpoint requires DIAGNOSTICS_API_TOKEN in production.',
+        });
+      }
+    } else {
+      const authHeader = req.headers.authorization;
+      if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({
+          error: 'Unauthorized',
+          code: 'DIAGNOSTICS_AUTH_REQUIRED',
+          message: 'Valid Bearer token is required.',
+        });
+      }
+      const providedToken = authHeader.slice('Bearer '.length).trim();
+      const expectedBuf = Buffer.from(configuredToken, 'utf8');
+      const providedBuf = Buffer.from(providedToken, 'utf8');
+      if (
+        expectedBuf.length !== providedBuf.length ||
+        !crypto.timingSafeEqual(expectedBuf, providedBuf)
+      ) {
+        return res.status(401).json({
+          error: 'Unauthorized',
+          code: 'DIAGNOSTICS_INVALID_TOKEN',
+          message: 'Invalid diagnostics token.',
+        });
+      }
+    }
+
+    const status = deviceManager.getDeviceStatus(req.params.deviceId);
+    if (!status) {
+      return res.status(404).json({
+        error: 'Not Found',
+        code: 'DEVICE_NOT_FOUND',
+        message: 'Requested device is not registered.',
+      });
+    }
+
+    return res.status(200).json(status);
+  });
+
+  // Operational dashboard REST + SSE API routes (protected by Bearer token; fails closed in production).
+  app.use(
+    '/api/v1',
+    createDashboardRouter({
+      operationsService,
+      deviceRegistrationService,
+      eventService,
+      eventRepository,
+      liveEventBus,
+      config: appConfig,
+    })
+  );
+
   // ADMS-compatible routes protected by shared PushCommKey auth middleware & durable event ingestion.
-  app.use('/iclock', overrides.admsRouter || createAdmsRouter({ authMiddleware, eventService }));
+  app.use(
+    '/iclock',
+    overrides.admsRouter || createAdmsRouter({ authMiddleware, eventService, deviceManager })
+  );
 
   // 404 handler for unknown routes — always sanitize URLs to prevent reflecting query credentials.
   app.use((req, res) => {
@@ -333,6 +480,11 @@ function createApp(overrides = {}) {
   app.locals.eventWorker = eventWorker;
   app.locals.pingClient = pingClient;
   app.locals.pingDeliveryWorker = pingDeliveryWorker;
+  app.locals.deviceAdapterRegistry = deviceAdapterRegistry;
+  app.locals.deviceRegistrationService = deviceRegistrationService;
+  app.locals.deviceManager = deviceManager;
+  app.locals.liveEventBus = liveEventBus;
+  app.locals.operationsService = operationsService;
   app.locals.credentialExtractor = credentialExtractor;
 
   return app;
@@ -372,7 +524,7 @@ if (require.main === module) {
 
   const server = app.listen(baseConfig.port, baseConfig.host, () => {
     console.log(
-      `PushCommKey Research (Phase 5) listening on http://${baseConfig.host}:${baseConfig.port} [${baseConfig.nodeEnv}, auth=${
+      `PushCommKey Research (Phase 6) listening on http://${baseConfig.host}:${baseConfig.port} [${baseConfig.nodeEnv}, auth=${
         baseConfig.auth.enabled ? 'enabled' : 'disabled'
       }, storage=${baseConfig.auth.keyStorage.driver}, worker=${
         baseConfig.worker.enabled ? 'enabled' : 'disabled'
@@ -396,10 +548,14 @@ if (require.main === module) {
 
     server.close(async () => {
       try {
-        // Stop both background workers BEFORE closing SQLite so in-flight work finishes cleanly.
+        // Stop background workers and tear down device sessions BEFORE closing SQLite.
+        const deviceManager = app.locals.deviceManager;
         await Promise.allSettled([
           worker && typeof worker.stop === 'function' ? worker.stop() : null,
           deliveryWorker && typeof deliveryWorker.stop === 'function' ? deliveryWorker.stop() : null,
+          deviceManager && typeof deviceManager.shutdown === 'function'
+            ? deviceManager.shutdown()
+            : null,
         ]);
         if (app.locals.databaseConnection) {
           app.locals.databaseConnection.close();
@@ -420,9 +576,13 @@ if (require.main === module) {
   server.on('error', async (error) => {
     console.error(`Failed to start server: ${error.message}`);
     try {
+      const deviceManager = app.locals.deviceManager;
       await Promise.allSettled([
         worker && typeof worker.stop === 'function' ? worker.stop() : null,
         deliveryWorker && typeof deliveryWorker.stop === 'function' ? deliveryWorker.stop() : null,
+        deviceManager && typeof deviceManager.shutdown === 'function'
+          ? deviceManager.shutdown()
+          : null,
       ]);
     } finally {
       if (app.locals.databaseConnection) {

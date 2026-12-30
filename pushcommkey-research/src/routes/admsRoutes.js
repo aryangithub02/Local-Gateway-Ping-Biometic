@@ -44,9 +44,64 @@ function getRequestMetadata(req) {
   };
 }
 
+function safeRecordCommunication(deviceManager, deviceSerial, details) {
+  if (!deviceManager || typeof deviceManager.recordAdmsCommunication !== 'function') {
+    return;
+  }
+  try {
+    deviceManager.recordAdmsCommunication(deviceSerial, details);
+  } catch (error) {
+    console.error(`[DEVICE_COMM_LOG_ERROR] ${error.message}`);
+  }
+}
+
+function checkDeviceAdapter(deviceManager, req, res) {
+  if (!deviceManager || typeof deviceManager.validateAdmsRequest !== 'function') {
+    return { allowed: true, metadata: getRequestMetadata(req) };
+  }
+
+  let check;
+  try {
+    check = deviceManager.validateAdmsRequest(req);
+  } catch (error) {
+    console.error(`[DEVICE_ADAPTER_ERROR] ${req.method} ${sanitizeUrlForLogging(req.originalUrl || req.url)} -> ${error.message}`);
+    res.status(503).json({
+      error: 'Service Unavailable',
+      code: 'DEVICE_REGISTRY_UNAVAILABLE',
+      message: 'Unable to validate device state against local storage.',
+    });
+    return { allowed: false, metadata: getRequestMetadata(req) };
+  }
+
+  if (!check.allowed) {
+    if (req.diagnosticContext) {
+      req.diagnosticContext.persistenceOutcome = 'rejected';
+      req.diagnosticContext.errorCategory = check.code || 'DEVICE_DISABLED';
+    }
+    safeRecordCommunication(deviceManager, check.deviceSerial, {
+      error: check.code || 'DEVICE_REJECTED',
+    });
+    res.status(check.statusCode || 403).json({
+      error: 'Forbidden',
+      code: check.code || 'DEVICE_DISABLED',
+      message: check.message || 'Device request rejected.',
+    });
+    return { allowed: false, metadata: check.metadata || getRequestMetadata(req) };
+  }
+
+  const baseMeta = getRequestMetadata(req);
+  return {
+    allowed: true,
+    metadata: {
+      ...baseMeta,
+      ...(check.metadata ? { deviceSerial: check.metadata.deviceSerial ?? baseMeta.deviceSerial } : {}),
+    },
+  };
+}
+
 function createAdmsRouter(options = {}) {
   const router = express.Router();
-  const { authMiddleware, eventService } = options;
+  const { authMiddleware, eventService, deviceManager } = options;
 
   // Apply shared authentication middleware before all three ADMS endpoints when supplied.
   const routeGuards = typeof authMiddleware === 'function' ? [authMiddleware] : [];
@@ -54,11 +109,15 @@ function createAdmsRouter(options = {}) {
   /**
    * POST /iclock/cdata
    * Receives attendance logs (ATTLOG), operation logs (OPERLOG), or device uploads.
-   * When eventService is wired, the payload is durably committed inside a SQLite transaction
-   * BEFORE returning HTTP 200. If persistence fails, HTTP 503 is returned so the device can retry.
+   * Integrates with the ADMS device adapter while preserving commit-before-ACK semantics.
    */
   router.post('/cdata', ...routeGuards, (req, res) => {
-    const metadata = getRequestMetadata(req);
+    const adapterCheck = checkDeviceAdapter(deviceManager, req, res);
+    if (!adapterCheck.allowed) {
+      return undefined;
+    }
+
+    const metadata = adapterCheck.metadata;
     let persistence = null;
 
     if (eventService && typeof eventService.ingestEvent === 'function') {
@@ -79,7 +138,26 @@ function createAdmsRouter(options = {}) {
           status: result.event.status,
           duplicate: result.duplicate,
         };
+
+        if (req.diagnosticContext) {
+          req.diagnosticContext.persistenceOutcome = result.duplicate ? 'duplicate' : 'persisted';
+          req.diagnosticContext.eventId = result.event.id;
+          req.diagnosticContext.errorCategory = null;
+        }
+
+        safeRecordCommunication(deviceManager, metadata.deviceSerial, {
+          successfulUpload: true,
+          eventId: result.event.id,
+          error: null,
+        });
       } catch (error) {
+        if (req.diagnosticContext) {
+          req.diagnosticContext.persistenceOutcome = 'failed';
+          req.diagnosticContext.errorCategory = 'EVENT_PERSISTENCE_FAILED';
+        }
+        safeRecordCommunication(deviceManager, metadata.deviceSerial, {
+          error: 'EVENT_PERSISTENCE_FAILED',
+        });
         console.error(
           `[EVENT_PERSIST_ERROR] POST ${metadata.url} -> ${error.message}`
         );
@@ -89,6 +167,8 @@ function createAdmsRouter(options = {}) {
           message: 'Unable to durably store incoming event.',
         });
       }
+    } else {
+      safeRecordCommunication(deviceManager, metadata.deviceSerial, { error: null });
     }
 
     return res.status(200).json({
@@ -106,7 +186,13 @@ function createAdmsRouter(options = {}) {
    * Diagnostic response only — no commands are queued yet.
    */
   router.get('/getrequest', ...routeGuards, (req, res) => {
-    const metadata = getRequestMetadata(req);
+    const adapterCheck = checkDeviceAdapter(deviceManager, req, res);
+    if (!adapterCheck.allowed) {
+      return undefined;
+    }
+
+    const metadata = adapterCheck.metadata;
+    safeRecordCommunication(deviceManager, metadata.deviceSerial, { error: null });
 
     return res.status(200).json({
       diagnostic: true,
@@ -123,7 +209,13 @@ function createAdmsRouter(options = {}) {
    * Diagnostic response only — final eSSL protocol acknowledgement will be confirmed with hardware.
    */
   router.post('/devicecmd', ...routeGuards, (req, res) => {
-    const metadata = getRequestMetadata(req);
+    const adapterCheck = checkDeviceAdapter(deviceManager, req, res);
+    if (!adapterCheck.allowed) {
+      return undefined;
+    }
+
+    const metadata = adapterCheck.metadata;
+    safeRecordCommunication(deviceManager, metadata.deviceSerial, { error: null });
 
     return res.status(200).json({
       diagnostic: true,

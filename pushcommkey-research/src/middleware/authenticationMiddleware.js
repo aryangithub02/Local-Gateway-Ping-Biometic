@@ -77,6 +77,10 @@ function createAuthenticationMiddleware(options = {}) {
   }
 
   function sendFailure(req, res, authError, deviceId) {
+    if (req.diagnosticContext) {
+      req.diagnosticContext.authOutcome = 'rejected';
+      req.diagnosticContext.errorCategory = authError.code || 'AUTH_REJECTED';
+    }
     emitEvent(req, {
       deviceId,
       outcome: 'REJECTED',
@@ -95,6 +99,9 @@ function createAuthenticationMiddleware(options = {}) {
         mode: 'disabled',
         deviceId: extractDeviceSerial(req.query),
       };
+      if (req.diagnosticContext) {
+        req.diagnosticContext.authOutcome = 'bypassed_dev';
+      }
       emitEvent(req, {
         deviceId: req.authContext.deviceId,
         outcome: 'SKIPPED',
@@ -168,6 +175,9 @@ function createAuthenticationMiddleware(options = {}) {
       credentialSource: extracted.source,
     };
 
+    if (req.diagnosticContext) {
+      req.diagnosticContext.authOutcome = 'authenticated';
+    }
     emitEvent(req, {
       deviceId: validation.deviceId,
       outcome: 'ACCEPTED',

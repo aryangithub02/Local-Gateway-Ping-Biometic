@@ -358,6 +358,7 @@ function createRequestLogger(options = {}) {
   const shouldPrint = options.printToConsole !== false;
   const shouldLogRequest =
     typeof options.shouldLog === 'function' ? options.shouldLog : () => true;
+  const onFinalize = typeof options.onFinalize === 'function' ? options.onFinalize : null;
   const entries = [];
 
   function middleware(req, res, next) {
@@ -413,6 +414,22 @@ function createRequestLogger(options = {}) {
           entry.statusCode = res.statusCode;
           entry.responseStatus = res.statusCode;
           entry.durationMs = Math.max(0, Date.now() - startedAtMs);
+
+          // Copy safe downstream outcome metadata set by auth/route layers (never raw secrets).
+          if (req.diagnosticContext) {
+            entry.authOutcome = req.diagnosticContext.authOutcome || null;
+            entry.persistenceOutcome = req.diagnosticContext.persistenceOutcome || null;
+            entry.eventId = req.diagnosticContext.eventId || null;
+            entry.errorCategory = req.diagnosticContext.errorCategory || null;
+          }
+
+          if (onFinalize) {
+            try {
+              onFinalize({ ...entry });
+            } catch (hookError) {
+              console.error(`[LOGGER_ERROR] onFinalize hook error: ${hookError.message}`);
+            }
+          }
 
           if (shouldPrint) {
             printLogEntry(entry);
