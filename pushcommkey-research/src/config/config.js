@@ -334,6 +334,44 @@ function buildConfig(env = process.env) {
     logging: {
       printRequests: parseBoolean(env.LOG_REQUESTS, true, 'LOG_REQUESTS'),
       printAuthEvents: parseBoolean(env.LOG_AUTH_EVENTS, true, 'LOG_AUTH_EVENTS'),
+      maxFileSizeBytes: parsePositiveInteger(
+        env.LOG_MAX_FILE_SIZE_BYTES,
+        10 * 1024 * 1024,
+        'LOG_MAX_FILE_SIZE_BYTES'
+      ),
+      maxFiles: parsePositiveInteger(env.LOG_MAX_FILES, 14, 'LOG_MAX_FILES'),
+      retentionDays: parsePositiveInteger(env.LOG_RETENTION_DAYS, 30, 'LOG_RETENTION_DAYS'),
+    },
+    service: {
+      name: (env.SERVICE_NAME || 'BiometricGateway').trim(),
+      displayName: (env.SERVICE_DISPLAY_NAME || 'Biometric Gateway Service').trim(),
+      dataDir: env.DATA_DIR && env.DATA_DIR.trim() !== '' ? env.DATA_DIR.trim() : null,
+      logDir: env.LOG_DIR && env.LOG_DIR.trim() !== '' ? env.LOG_DIR.trim() : null,
+      shutdownTimeoutMs: parsePositiveInteger(
+        env.SERVICE_SHUTDOWN_TIMEOUT_MS,
+        15000,
+        'SERVICE_SHUTDOWN_TIMEOUT_MS'
+      ),
+      healthCheckIntervalMs: parsePositiveInteger(
+        env.HEALTH_CHECK_INTERVAL_MS,
+        30000,
+        'HEALTH_CHECK_INTERVAL_MS'
+      ),
+      allowDashboardControl: parseBoolean(
+        env.ALLOW_DASHBOARD_SERVICE_CONTROL,
+        false,
+        'ALLOW_DASHBOARD_SERVICE_CONTROL'
+      ),
+    },
+    backup: {
+      enabled: parseBoolean(env.BACKUP_SCHEDULER_ENABLED, true, 'BACKUP_SCHEDULER_ENABLED'),
+      intervalMs: parsePositiveInteger(
+        env.BACKUP_INTERVAL_MS,
+        24 * 60 * 60 * 1000,
+        'BACKUP_INTERVAL_MS'
+      ),
+      retentionDays: parsePositiveInteger(env.BACKUP_RETENTION_DAYS, 30, 'BACKUP_RETENTION_DAYS'),
+      maxBackups: parsePositiveInteger(env.BACKUP_MAX_COUNT, 30, 'BACKUP_MAX_COUNT'),
     },
     auth: {
       enabled: authEnabled,

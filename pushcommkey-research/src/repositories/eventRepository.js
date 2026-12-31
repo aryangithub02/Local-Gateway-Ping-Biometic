@@ -66,6 +66,7 @@ function mapRowToEvent(row) {
     deliveryLastErrorCategory: row.delivery_last_error_category ?? null,
     deliveredAt: row.delivered_at ?? null,
     pingResponseReference: row.ping_response_reference ?? null,
+    eventOrigin: row.event_origin || 'physical',
     receivedAt: row.received_at,
     updatedAt: row.updated_at,
     processedAt: row.processed_at,
@@ -117,12 +118,17 @@ class EventRepository {
     try {
       return this.connection.runInTransaction((db) => {
         // Link device_id only if the device exists in devices table so diagnostic/unregistered SNs still persist safely.
+        // Authoritatively tag events from virtual devices as 'simulated' so test data never mixes with real attendance.
         let linkedDeviceId = null;
+        let eventOrigin = 'physical';
         if (record.deviceSerial) {
           const deviceRow = db
-            .prepare('SELECT device_id FROM devices WHERE device_id = ?')
+            .prepare('SELECT device_id, device_origin FROM devices WHERE device_id = ?')
             .get(record.deviceSerial);
           linkedDeviceId = deviceRow ? deviceRow.device_id : null;
+          if (deviceRow && deviceRow.device_origin === 'virtual') {
+            eventOrigin = 'simulated';
+          }
         }
 
         db.prepare(
@@ -145,10 +151,11 @@ class EventRepository {
             retry_count,
             max_retries,
             last_error,
+            event_origin,
             received_at,
             updated_at,
             processed_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           record.id,
           record.deviceSerial || null,
@@ -168,6 +175,7 @@ class EventRepository {
           record.retryCount || 0,
           record.maxRetries,
           record.lastError || null,
+          eventOrigin,
           record.receivedAt,
           record.updatedAt,
           null

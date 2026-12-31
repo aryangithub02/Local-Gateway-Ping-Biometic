@@ -1,11 +1,14 @@
 export type NavSection =
   | 'overview'
   | 'devices'
+  | 'virtual'
   | 'live'
   | 'events'
   | 'logs'
   | 'commands'
   | 'sync'
+  | 'data'
+  | 'service'
   | 'settings';
 
 export interface OverviewResponse {
@@ -62,6 +65,7 @@ export interface OverviewResponse {
       tableName: string | null;
       status: string;
       deliveryStatus: string | null;
+      eventOrigin?: 'physical' | 'simulated';
       lastError: string | null;
       deliveryLastError: string | null;
       receivedAt: string;
@@ -79,6 +83,7 @@ export interface DeviceItem {
   model: string | null;
   firmwareVersion: string | null;
   protocol: 'adms' | 'tcp' | 'unknown';
+  deviceOrigin?: 'physical' | 'virtual';
   networkConfig: {
     host: string | null;
     port: number | null;
@@ -125,6 +130,7 @@ export interface AttendanceEventListItem {
   id: string;
   deviceSerial: string | null;
   deviceId: string | null;
+  eventOrigin?: 'physical' | 'simulated';
   endpoint: string;
   tableName: string | null;
   employeeUserId: string | null;
@@ -279,3 +285,273 @@ export interface BackupsResponse {
   integrity: {ok: boolean; message: string};
   backups: Array<{fileName: string; sizeBytes: number; createdAt: string}>;
 }
+
+export interface VirtualTestEmployee {
+  id: string;
+  name: string;
+  department: string;
+}
+
+export interface VirtualDeviceItem {
+  id: string;
+  displayName: string;
+  manufacturer: string;
+  model: string;
+  serialNumber: string;
+  isSimulatedSerial: boolean;
+  connectivity: string;
+  firmwareVersion: string;
+  protocolMode: 'synthetic-adms';
+  protocolLabel: string;
+  hardwareProtocolStatus: string;
+  gatewayHost: string;
+  gatewayPort: number;
+  deviceIp: string;
+  wifiNetworkName: string;
+  wifiState: 'CONNECTED' | 'DISCONNECTED';
+  networkFault: 'NONE' | 'WIFI_DISCONNECTED' | 'GATEWAY_UNREACHABLE' | 'TIMEOUT';
+  authConfigRef: string;
+  lifecycleState: 'STOPPED' | 'RUNNING';
+  connectionState: 'DISCONNECTED' | 'CONNECTED' | 'ERROR';
+  gatewayRegistrationDisabled: boolean;
+  hasProvisionedKey: boolean;
+  lastStamp: number;
+  lastCommunicationAt: string | null;
+  lastSuccessfulCommunicationAt: string | null;
+  lastError: string | null;
+  failureCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VirtualCommLogItem {
+  id: string;
+  virtualDeviceId: string;
+  deviceSerial: string;
+  timestamp: string;
+  source: string;
+  destination: string;
+  operation: string;
+  method: string;
+  endpoint: string;
+  requestHeaders: Record<string, unknown>;
+  requestPayload: string | null;
+  responseStatus: number | null;
+  responseBody: unknown;
+  durationMs: number | null;
+  success: boolean;
+  errorMessage: string | null;
+  scenario: string;
+  gatewayEventId: string | null;
+}
+
+export interface VirtualAttendanceItem {
+  id: string;
+  virtualDeviceId: string;
+  deviceSerial: string;
+  employeeId: string;
+  employeeName: string;
+  direction: 'IN' | 'OUT';
+  verificationMethod: string;
+  eventTimestamp: string;
+  stamp: string | null;
+  source: string;
+  payloadSent: string | null;
+  gatewayEventId: string | null;
+  httpStatus: number | null;
+  duplicate: boolean;
+  outcome: 'ACCEPTED' | 'DUPLICATE' | 'REJECTED' | 'NETWORK_ERROR';
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface VirtualCommandItem {
+  id: string;
+  virtualDeviceId: string;
+  deviceSerial: string;
+  commandType: string;
+  status: 'QUEUED' | 'SENT' | 'ACKNOWLEDGED' | 'COMPLETED' | 'FAILED';
+  payload: unknown;
+  response: unknown;
+  note: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VirtualPipelineEventItem {
+  id: string;
+  deviceSerial: string;
+  status: string;
+  deliveryStatus: string | null;
+  eventOrigin: 'physical' | 'simulated';
+  retryCount: number;
+  deliveryAttempts: number;
+  lastError: string | null;
+  deliveryLastError: string | null;
+  pingResponseReference: string | null;
+  receivedAt: string;
+  processedAt: string | null;
+  deliveredAt: string | null;
+}
+
+export interface MockPingState {
+  enabled: boolean;
+  mode: string;
+  available: boolean;
+  baseUrl: string | null;
+  requestCount: number;
+}
+
+export interface MockPingDeliveryItem {
+  id: string;
+  idempotencyKey: string | null;
+  gatewayEventId: string | null;
+  deviceSerial: string | null;
+  source: string;
+  payload: Record<string, unknown>;
+  httpStatus: number;
+  response: Record<string, unknown>;
+  duplicate: boolean;
+  receivedAt: string;
+}
+
+export interface VirtualDeviceDetailResponse {
+  device: VirtualDeviceItem;
+  communications: VirtualCommLogItem[];
+  attendance: VirtualAttendanceItem[];
+  commands: VirtualCommandItem[];
+  pipeline: VirtualPipelineEventItem[];
+  mockPing: MockPingState;
+}
+
+export interface DataExplorerFieldRule {
+  type: 'text' | 'nullable_text' | 'enum' | 'integer' | 'loopback_host';
+  label: string;
+  maxLength?: number;
+  values?: string[];
+  min?: number;
+  max?: number;
+}
+
+export interface DataExplorerTableMeta {
+  name: string;
+  label: string;
+  description: string;
+  primaryKey: string;
+  columns: string[];
+  editableColumns: Record<string, DataExplorerFieldRule>;
+  rowCount: number;
+}
+
+export interface DataExplorerRowsResponse {
+  table: Omit<DataExplorerTableMeta, 'rowCount'>;
+  rows: Array<Record<string, unknown>>;
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ServiceStatusResponse {
+  service: {
+    supported: boolean;
+    platform: string;
+    serviceName: string;
+    displayName: string;
+    state: 'RUNNING' | 'STOPPED' | 'ERROR' | 'START_PENDING' | 'STOP_PENDING' | 'PAUSED' | 'UNKNOWN';
+    mode: string;
+    startupType: string;
+    controlAvailable: boolean;
+    reason: string | null;
+  };
+  health: {
+    checkedAt: string;
+    status: 'healthy' | 'degraded';
+    uptimeSeconds: number;
+    startedAt?: string;
+    httpServer: {
+      listening: boolean;
+      host: string | null;
+      port: number | null;
+      localIps: Array<{interface: string; address: string}>;
+    };
+    database: {
+      ok: boolean;
+      status: string;
+      driver: string;
+      walMode: boolean;
+      error: string | null;
+    };
+    workers: {
+      eventWorker: {enabled: boolean; running: boolean; activeCount: number; restartsInWindow?: number};
+      deliveryWorker: {enabled: boolean; running: boolean; activeCount: number; restartsInWindow?: number};
+    };
+    devices: {
+      total: number;
+      enabled: number;
+      seenPreviously: number;
+      unknown: number;
+      lastCommunicationAt: string | null;
+    };
+    queue: {
+      pendingProcessing: number | null;
+      processingFailed: number | null;
+      pendingDelivery: number | null;
+      deliveryFailed: number | null;
+      delivered: number | null;
+      lastSuccessfulSyncAt: string | null;
+    };
+    resources: {
+      memoryRssBytes: number;
+      memoryHeapUsedBytes: number;
+      cpuPercent: number | null;
+      disk: {
+        supported: boolean;
+        status: 'ok' | 'warning' | 'critical' | 'unknown';
+        totalBytes: number | null;
+        freeBytes: number | null;
+        availableBytes: number | null;
+        usedPercent: number | null;
+        minFreeBytes: number | null;
+      };
+    };
+    warnings: string[];
+    recovered: string[];
+  };
+  ping: {
+    enabled: boolean;
+    mode: string;
+    configured: boolean;
+    httpsRequired: boolean;
+  };
+  logging: {
+    persistentFileLogging: boolean;
+    retentionDays: number;
+    maxFiles: number;
+    logFiles: Array<{fileName: string; sizeBytes: number; updatedAt: string}>;
+  };
+}
+
+export interface ServiceLogEntry {
+  timestamp: string;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  component: string;
+  message: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface ServiceLogsResponse {
+  persistent: boolean;
+  items: ServiceLogEntry[];
+  files: Array<{fileName: string; sizeBytes: number; updatedAt: string}>;
+}
+
+export interface ServiceDiagnosticsResponse {
+  checkedAt: string;
+  overall: 'PASS' | 'WARN' | 'FAIL';
+  checks: Array<{
+    name: string;
+    status: 'PASS' | 'WARN' | 'FAIL';
+    detail: string;
+  }>;
+}
+

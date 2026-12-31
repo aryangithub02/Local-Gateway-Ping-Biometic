@@ -410,6 +410,13 @@ function createApp(overrides = {}) {
       eventRepository,
       liveEventBus,
       config: appConfig,
+      databaseConnection,
+      healthMonitor: overrides.healthMonitor || null,
+      logger: overrides.logger || null,
+      serviceManager: overrides.serviceManager || null,
+      getHealthMonitor: () => app.locals.healthMonitor || null,
+      getLogger: () => app.locals.logger || null,
+      getServiceManager: () => app.locals.serviceManager || null,
     })
   );
 

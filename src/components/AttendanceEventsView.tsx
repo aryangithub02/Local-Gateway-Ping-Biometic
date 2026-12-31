@@ -24,6 +24,7 @@ export function AttendanceEventsView({liveVersion, onError}: AttendanceEventsVie
   const [deliveryStatus, setDeliveryStatus] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [origin, setOrigin] = useState('');
 
   const buildQuery = useCallback(() => {
     const params = new URLSearchParams({limit: '75'});
@@ -31,10 +32,11 @@ export function AttendanceEventsView({liveVersion, onError}: AttendanceEventsVie
     if (employee.trim()) params.set('employee', employee.trim());
     if (status) params.set('status', status);
     if (deliveryStatus) params.set('deliveryStatus', deliveryStatus);
+    if (origin) params.set('origin', origin);
     if (fromDate) params.set('from', `${fromDate}T00:00:00.000Z`);
     if (toDate) params.set('to', `${toDate}T23:59:59.999Z`);
     return params.toString();
-  }, [device, employee, status, deliveryStatus, fromDate, toDate]);
+  }, [device, employee, status, deliveryStatus, origin, fromDate, toDate]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -53,7 +55,7 @@ export function AttendanceEventsView({liveVersion, onError}: AttendanceEventsVie
 
   useEffect(() => {
     void load();
-  }, [liveVersion, device, employee, status, deliveryStatus, fromDate, toDate]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [liveVersion, device, employee, status, deliveryStatus, origin, fromDate, toDate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const inspectEvent = async (eventId: string) => {
     setLoadingDetail(true);
@@ -170,6 +172,16 @@ export function AttendanceEventsView({liveVersion, onError}: AttendanceEventsVie
           <option value="DELIVERED">Delivered</option>
           <option value="DELIVERY_FAILED">Delivery failed</option>
         </select>
+        <select
+          value={origin}
+          onChange={(e) => setOrigin(e.target.value)}
+          aria-label="Record origin"
+          className="rounded-md border border-zinc-800 bg-[#09090b] px-3 py-1.5 text-xs text-zinc-200 focus:border-blue-500 focus:outline-none"
+        >
+          <option value="">All origins</option>
+          <option value="physical">Physical only</option>
+          <option value="simulated">Simulated only</option>
+        </select>
 
         <div className="ml-auto flex items-center gap-3">
           <span className="font-mono text-xs tabular-nums text-zinc-500">{total} events</span>
@@ -204,6 +216,7 @@ export function AttendanceEventsView({liveVersion, onError}: AttendanceEventsVie
               <thead className="border-b border-zinc-800 text-zinc-400">
                 <tr>
                   <th className="px-4 py-2.5 font-medium">Event ID</th>
+                  <th className="px-3 py-2.5 font-medium">Origin</th>
                   <th className="px-3 py-2.5 font-medium">Device</th>
                   <th className="px-3 py-2.5 font-medium">Employee</th>
                   <th className="px-3 py-2.5 font-medium">Punch time</th>
@@ -219,6 +232,15 @@ export function AttendanceEventsView({liveVersion, onError}: AttendanceEventsVie
                   <tr key={evt.id} className="hover:bg-zinc-900/60">
                     <td className="px-4 py-2.5 font-mono text-zinc-300 whitespace-nowrap">
                       {evt.id.slice(0, 8)}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono whitespace-nowrap">
+                      <span
+                        className={
+                          evt.eventOrigin === 'simulated' ? 'text-amber-400' : 'text-zinc-400'
+                        }
+                      >
+                        {evt.eventOrigin === 'simulated' ? 'SIMULATED' : 'PHYSICAL'}
+                      </span>
                     </td>
                     <td className="px-3 py-2.5 font-mono text-zinc-200 whitespace-nowrap">
                       {evt.deviceSerial || '—'}

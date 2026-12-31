@@ -28,6 +28,7 @@ class MockPingServer {
 
     this.mode = options.mode || 'accept';
     this.modeOptions = options.modeOptions || {};
+    this.onDelivery = typeof options.onDelivery === 'function' ? options.onDelivery : null;
     this.receivedEvents = [];
     this.byIdempotencyKey = new Map();
     this.requestCount = 0;
@@ -184,13 +185,27 @@ class MockPingServer {
       // Enforce idempotency inside mock to simulate duplicate event acceptance.
       if (idempotencyKey && this.byIdempotencyKey.has(idempotencyKey)) {
         const existing = this.byIdempotencyKey.get(idempotencyKey);
-        this.sendJson(res, 200, {
+        const dupBody = {
           accepted: true,
           duplicate: true,
           status: 'duplicate',
           reference: existing.reference,
           idempotencyKey,
-        });
+        };
+        if (this.onDelivery) {
+          try {
+            this.onDelivery({
+              idempotencyKey,
+              payload,
+              httpStatus: 200,
+              response: dupBody,
+              duplicate: true,
+            });
+          } catch {
+            // Never crash mock server on observer error.
+          }
+        }
+        this.sendJson(res, 200, dupBody);
         return;
       }
 
@@ -206,14 +221,28 @@ class MockPingServer {
         this.byIdempotencyKey.set(idempotencyKey, record);
       }
 
-      this.sendJson(res, 202, {
+      const acceptedBody = {
         accepted: true,
         duplicate: false,
         status: 'accepted',
         reference,
         idempotencyKey,
         receivedAt: record.receivedAt,
-      });
+      };
+      if (this.onDelivery) {
+        try {
+          this.onDelivery({
+            idempotencyKey,
+            payload,
+            httpStatus: 202,
+            response: acceptedBody,
+            duplicate: false,
+          });
+        } catch {
+          // Never crash mock server on observer error.
+        }
+      }
+      this.sendJson(res, 202, acceptedBody);
     });
   }
 }

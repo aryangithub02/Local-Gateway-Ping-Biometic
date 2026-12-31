@@ -109,7 +109,11 @@ class PingDeliveryWorker {
         this.onLog(structured);
       }
       if (this.logEvents) {
-        console.log(`[PING_DELIVERY] ${JSON.stringify(structured)}`);
+        const printable = { ...structured };
+        if (printable.errorCategory === null) {
+          delete printable.errorCategory;
+        }
+        console.log(`[PING_DELIVERY] ${JSON.stringify(printable)}`);
       }
     } catch {
       // Never allow logging failures to crash or stall cloud delivery.

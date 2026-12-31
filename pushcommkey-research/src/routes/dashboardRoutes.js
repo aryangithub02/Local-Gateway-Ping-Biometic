@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const { DEVICE_STATUSES } = require('../devices/schemas/deviceConfiguration');
+const { createServiceRouter } = require('./serviceRoutes');
 
 /**
  * Operational dashboard REST & Server-Sent Events (SSE) API router mounted at /api/v1.
@@ -21,6 +22,13 @@ function createDashboardRouter(options = {}) {
     eventRepository,
     liveEventBus,
     config = {},
+    databaseConnection = null,
+    healthMonitor = null,
+    logger = null,
+    serviceManager = null,
+    getHealthMonitor = null,
+    getLogger = null,
+    getServiceManager = null,
   } = options;
 
   if (!operationsService) {
@@ -82,10 +90,10 @@ function createDashboardRouter(options = {}) {
   });
 
   // Device management routes.
-  router.get('/devices', (_req, res) => {
+  router.get('/devices', (req, res) => {
     try {
       return res.status(200).json({
-        items: operationsService.listDevicesWithDiagnostics(),
+        items: operationsService.listDevicesWithDiagnostics({ origin: req.query.origin }),
       });
     } catch (error) {
       return res.status(500).json({ error: 'Internal Server Error', message: error.message });
@@ -301,6 +309,75 @@ function createDashboardRouter(options = {}) {
       return res.status(500).json({ error: 'Backup Failed', message: error.message });
     }
   });
+
+  // Safe Data Explorer routes (allowlisted tables & non-secret columns only).
+  router.get('/data/tables', (_req, res) => {
+    try {
+      return res.status(200).json({ items: operationsService.listDataTables() });
+    } catch (error) {
+      return res.status(500).json({ error: 'Internal Server Error', message: error.message });
+    }
+  });
+
+  router.get('/data/tables/:tableName', (req, res) => {
+    try {
+      return res.status(200).json(operationsService.getDataTableRows(req.params.tableName, req.query));
+    } catch (error) {
+      const status = error.statusCode || 500;
+      return res.status(status).json({ error: error.code || 'Error', message: error.message });
+    }
+  });
+
+  router.get('/data/tables/:tableName/export', (req, res) => {
+    try {
+      const data = operationsService.exportDataTableJson(req.params.tableName);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${data.table}.json"`);
+      return res.status(200).send(JSON.stringify(data, null, 2));
+    } catch (error) {
+      const status = error.statusCode || 500;
+      return res.status(status).json({ error: error.code || 'Error', message: error.message });
+    }
+  });
+
+  router.patch('/data/tables/:tableName/:id', (req, res) => {
+    try {
+      const row = operationsService.updateDataTableRow(
+        req.params.tableName,
+        req.params.id,
+        req.body || {}
+      );
+      return res.status(200).json({ row });
+    } catch (error) {
+      const status = error.statusCode || 400;
+      return res.status(status).json({ error: error.code || 'Bad Request', message: error.message });
+    }
+  });
+
+  router.delete('/data/tables/:tableName/:id', (req, res) => {
+    try {
+      const result = operationsService.deleteDataTableRow(req.params.tableName, req.params.id);
+      return res.status(200).json(result);
+    } catch (error) {
+      const status = error.statusCode || 400;
+      return res.status(status).json({ error: error.code || 'Bad Request', message: error.message });
+    }
+  });
+
+  // Service status, logs, diagnostics, and Windows SCM control routes.
+  router.use(
+    '/service',
+    createServiceRouter({
+      healthMonitor,
+      logger,
+      serviceManager,
+      databaseConnection,
+      config,
+      getHealthMonitor,
+      getLogger,
+      getServiceManager,
+    })
+  );
 
   // Real-time Server-Sent Events (SSE) stream for live dashboard updates.
   router.get('/stream', (req, res) => {

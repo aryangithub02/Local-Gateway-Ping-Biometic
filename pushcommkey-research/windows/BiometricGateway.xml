@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  WinSW (Windows Service Wrapper) configuration for Biometric Gateway Service.
+  Place alongside WinSW-x64.exe renamed to BiometricGateway.exe inside:
+    C:\Program Files\BiometricGateway\
+  Install via install-service.ps1 (do not run manually without directory ACL setup).
+-->
+<service>
+  <id>BiometricGateway</id>
+  <name>Biometric Gateway Service</name>
+  <description>Autonomous local biometric attendance gateway service. Receives terminal events locally, persists to SQLite, and synchronizes outbound to Ping over HTTPS.</description>
+
+  <!-- Dedicated least-privilege Windows virtual service account (no Administrator rights) -->
+  <serviceaccount>
+    <username>NT SERVICE\BiometricGateway</username>
+    <allowservicelogon>true</allowservicelogon>
+  </serviceaccount>
+
+  <!-- Startup type: Automatic (Delayed Start) -->
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+
+  <!-- Bundled or installed production Node.js runtime -->
+  <executable>%BASE%\runtime\node.exe</executable>
+  <arguments>"%BASE%\app\src\service\serviceRunner.js"</arguments>
+  <workingdirectory>%BASE%\app</workingdirectory>
+
+  <!-- Production environment pointing to persistent C:\ProgramData\BiometricGateway paths -->
+  <env name="NODE_ENV" value="production" />
+  <env name="DOTENV_CONFIG_PATH" value="C:\ProgramData\BiometricGateway\config\.env.production" />
+  <env name="DATA_DIR" value="C:\ProgramData\BiometricGateway\data" />
+  <env name="DB_PATH" value="C:\ProgramData\BiometricGateway\data\gateway.sqlite" />
+  <env name="LOG_DIR" value="C:\ProgramData\BiometricGateway\logs" />
+
+  <!-- Graceful shutdown: send Ctrl-C/SIGTERM equivalent and wait up to 20s before force terminate -->
+  <stoptimeout>20sec</stoptimeout>
+  <stopparentprocessfirst>true</stopparentprocessfirst>
+
+  <!-- Failure recovery: 5s -> 15s -> 60s (do not restart on graceful exit code 0) -->
+  <onfailure action="restart" delay="5 sec" />
+  <onfailure action="restart" delay="15 sec" />
+  <onfailure action="restart" delay="60 sec" />
+  <resetfailure>24 hour</resetfailure>
+
+  <!-- Persistent rotating wrapper logs under C:\ProgramData\BiometricGateway\logs -->
+  <logpath>C:\ProgramData\BiometricGateway\logs</logpath>
+  <log mode="roll-by-size-time">
+    <sizeThreshold>10240</sizeThreshold>
+    <pattern>yyyyMMdd</pattern>
+    <autoRollAtTime>00:00:00</autoRollAtTime>
+    <keepFiles>14</keepFiles>
+  </log>
+
+  <priority>Normal</priority>
+  <depend>Tcpip</depend>
+  <depend>Dnscache</depend>
+</service>

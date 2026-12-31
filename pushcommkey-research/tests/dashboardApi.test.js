@@ -406,13 +406,13 @@ test('settings never leak secrets, backups create verified WAL-safe snapshots, a
       assert.equal(backupRes.status, 201);
       const backup = (await backupRes.json()).backup;
       assert.equal(backup.integrity, 'ok');
-      assert.equal(backup.migrationsCount, 5);
+      assert.equal(backup.migrationsCount, 6);
 
       // Validate and restore backup into a separate path.
       const backupPath = path.join(backupDir, backup.fileName);
       const validation = validateBackupFile(backupPath);
       assert.equal(validation.ok, true);
-      assert.equal(validation.migrationsCount, 5);
+      assert.equal(validation.migrationsCount, 6);
 
       const restoredPath = path.join(dir, 'restored.sqlite');
       const restoreResult = restoreDatabaseBackup(backupPath, restoredPath);
@@ -506,6 +506,117 @@ test('SSE stream emits connected event and production auth fails closed without 
       assert.equal(okRes.status, 200);
     });
     prodApp.locals.databaseConnection.close();
+  } finally {
+    cleanupTempDir(dir);
+  }
+});
+
+test('Data Explorer allows safe viewing/editing/exporting/deleting while blocking sensitive tables', async () => {
+  const { dir, dbPath } = makeTempDir();
+  try {
+    const cfg = buildConfig({
+      NODE_ENV: 'test',
+      DB_PATH: dbPath,
+      AUTH_ENABLED: 'false',
+      LOG_REQUESTS: 'false',
+    });
+    const app = createApp({ config: cfg, printToConsole: false });
+    app.locals.deviceRegistrationService.registerDevice({
+      serialNumber: 'SN-EDIT-01',
+      displayName: 'Original Name',
+      model: 'K30 Pro',
+      protocol: 'adms',
+    });
+
+    await withServer(app, async (baseUrl) => {
+      // Sensitive tables must never be exposed.
+      const blockedRes = await fetch(`${baseUrl}/api/v1/data/tables/push_comm_keys`);
+      assert.equal(blockedRes.status, 404);
+
+      const listTables = await (await fetch(`${baseUrl}/api/v1/data/tables`)).json();
+      assert.ok(listTables.items.some((t) => t.name === 'virtual_attendance_events'));
+      assert.equal(listTables.items.some((t) => t.name === 'push_comm_keys'), false);
+
+      const rowsRes = await (await fetch(`${baseUrl}/api/v1/data/tables/devices`)).json();
+      assert.equal(rowsRes.total, 1);
+      assert.equal(rowsRes.rows[0].display_name, 'Original Name');
+
+      // Edit allowlisted column.
+      const patchRes = await fetch(`${baseUrl}/api/v1/data/tables/devices/SN-EDIT-01`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ display_name: 'Renamed Terminal', registration_status: 'DISABLED' }),
+      });
+      assert.equal(patchRes.status, 200);
+      const patched = await patchRes.json();
+      assert.equal(patched.row.display_name, 'Renamed Terminal');
+      assert.equal(patched.row.registration_status, 'DISABLED');
+
+      // Invalid enum value is rejected.
+      const badEnum = await fetch(`${baseUrl}/api/v1/data/tables/devices/SN-EDIT-01`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ registration_status: 'INVALID' }),
+      });
+      assert.equal(badEnum.status, 400);
+
+      // Export JSON.
+      const exportRes = await fetch(`${baseUrl}/api/v1/data/tables/devices/export`);
+      assert.equal(exportRes.status, 200);
+      const exported = await exportRes.json();
+      assert.equal(exported.count, 1);
+
+      // Delete row cleanly.
+      const delRes = await fetch(`${baseUrl}/api/v1/data/tables/devices/SN-EDIT-01`, {
+        method: 'DELETE',
+      });
+      assert.equal(delRes.status, 200);
+      const afterRows = await (await fetch(`${baseUrl}/api/v1/data/tables/devices`)).json();
+      assert.equal(afterRows.total, 0);
+
+      // Deleting a virtual_attendance_events row cascades to linked event, logs, and mock Ping delivery.
+      const db = app.locals.databaseConnection.getInstance();
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO devices (device_id, serial_number, device_origin, protocol, registration_status, created_at, updated_at)
+         VALUES ('SIM-DEL-01', 'SIM-DEL-01', 'virtual', 'adms', 'ENABLED', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO virtual_devices (id, display_name, serial_number, created_at, updated_at)
+         VALUES ('vdev-del-01', 'Del Test', 'SIM-DEL-01', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO adms_events (id, device_id, device_serial, event_origin, endpoint, method, query_params_json, payload_encoding, payload_bytes, status, delivery_status, received_at, updated_at)
+         VALUES ('evt-del-01', 'SIM-DEL-01', 'SIM-DEL-01', 'simulated', '/iclock/cdata', 'POST', '{}', 'utf8', 10, 'PROCESSED', 'DELIVERED', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO communication_logs (id, timestamp, device_serial, method, endpoint, url, event_id, status_code)
+         VALUES ('clog-del-01', ?, 'SIM-DEL-01', 'POST', '/iclock/cdata', '/iclock/cdata', 'evt-del-01', 200)`
+      ).run(now);
+      db.prepare(
+        `INSERT INTO virtual_comm_logs (id, virtual_device_id, device_serial, timestamp, source, destination, method, endpoint, gateway_event_id)
+         VALUES ('vclog-del-01', 'vdev-del-01', 'SIM-DEL-01', ?, '127.0.0.1', '127.0.0.1:3000', 'POST', '/iclock/cdata', 'evt-del-01')`
+      ).run(now);
+      db.prepare(
+        `INSERT INTO mock_ping_deliveries (id, idempotency_key, gateway_event_id, device_serial, source, payload_json, http_status, response_json, received_at)
+         VALUES ('mp-del-01', 'idem-del-01', 'evt-del-01', 'SIM-DEL-01', 'SIMULATED', '{}', 202, '{}', ?)`
+      ).run(now);
+      db.prepare(
+        `INSERT INTO virtual_attendance_events (id, virtual_device_id, device_serial, employee_id, employee_name, direction, event_timestamp, outcome, gateway_event_id, created_at)
+         VALUES ('vatt-del-01', 'vdev-del-01', 'SIM-DEL-01', '101', 'Rahul Sharma', 'IN', ?, 'ACCEPTED', 'evt-del-01', ?)`
+      ).run(now, now);
+
+      const cascadeRes = await fetch(`${baseUrl}/api/v1/data/tables/virtual_attendance_events/vatt-del-01`, {
+        method: 'DELETE',
+      });
+      assert.equal(cascadeRes.status, 200);
+      assert.equal(db.prepare("SELECT COUNT(*) AS c FROM adms_events WHERE id = 'evt-del-01'").get().c, 0);
+      assert.equal(db.prepare("SELECT COUNT(*) AS c FROM communication_logs WHERE id = 'clog-del-01'").get().c, 0);
+      assert.equal(db.prepare("SELECT COUNT(*) AS c FROM virtual_comm_logs WHERE id = 'vclog-del-01'").get().c, 0);
+      assert.equal(db.prepare("SELECT COUNT(*) AS c FROM mock_ping_deliveries WHERE id = 'mp-del-01'").get().c, 0);
+    });
+
+    app.locals.databaseConnection.close();
   } finally {
     cleanupTempDir(dir);
   }

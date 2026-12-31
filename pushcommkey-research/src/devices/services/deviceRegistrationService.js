@@ -42,6 +42,7 @@ function mapRowToDevice(row) {
     protocol: row.protocol ?? null,
     networkConfig,
     registrationStatus: row.registration_status || DEVICE_STATUSES.ENABLED,
+    deviceOrigin: row.device_origin || 'physical',
     authConfigRef: row.auth_config_ref ?? null,
     lastCommunicationAt: row.last_communication_at ?? null,
     lastSuccessfulUploadAt: row.last_successful_upload_at ?? null,
@@ -97,6 +98,7 @@ class DeviceRegistrationService {
         }
 
         const netJson = JSON.stringify(validated.networkConfig);
+        const deviceOrigin = input && input.deviceOrigin === 'virtual' ? 'virtual' : 'physical';
 
         if (existingId) {
           // Upgrade legacy Phase 2/3 device row created during key provisioning.
@@ -110,6 +112,7 @@ class DeviceRegistrationService {
                  protocol = ?,
                  network_config_json = ?,
                  registration_status = ?,
+                 device_origin = ?,
                  auth_config_ref = ?,
                  updated_at = ?
              WHERE device_id = ?`
@@ -122,6 +125,7 @@ class DeviceRegistrationService {
             validated.protocol,
             netJson,
             validated.registrationStatus,
+            deviceOrigin,
             validated.authConfigRef,
             nowIso,
             validated.deviceId
@@ -138,10 +142,11 @@ class DeviceRegistrationService {
               protocol,
               network_config_json,
               registration_status,
+              device_origin,
               auth_config_ref,
               created_at,
               updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
             validated.deviceId,
             validated.displayName,
@@ -152,6 +157,7 @@ class DeviceRegistrationService {
             validated.protocol,
             netJson,
             validated.registrationStatus,
+            deviceOrigin,
             validated.authConfigRef,
             nowIso,
             nowIso
@@ -194,9 +200,17 @@ class DeviceRegistrationService {
     return mapRowToDevice(row);
   }
 
-  listDevices() {
+  listDevices(options = {}) {
     const db = this.connection.getInstance();
-    const rows = db.prepare('SELECT * FROM devices ORDER BY device_id ASC').all();
+    const origin = options && options.origin ? String(options.origin).toLowerCase() : null;
+    let rows;
+    if (origin === 'physical' || origin === 'virtual') {
+      rows = db
+        .prepare('SELECT * FROM devices WHERE device_origin = ? ORDER BY device_id ASC')
+        .all(origin);
+    } else {
+      rows = db.prepare('SELECT * FROM devices ORDER BY device_id ASC').all();
+    }
     return rows.map(mapRowToDevice);
   }
 

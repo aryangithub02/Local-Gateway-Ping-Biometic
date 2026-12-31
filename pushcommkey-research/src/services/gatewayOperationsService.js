@@ -9,6 +9,203 @@ const {
   listDatabaseBackups,
 } = require('../database/backup');
 const { redactHeaders, redactQuery, redactBody } = require('../middleware/requestLogger');
+const { buildGatewayBaseUrl } = require('../virtual/virtualAdmsAdapter');
+
+const DATA_EXPLORER_TABLES = Object.freeze({
+  virtual_attendance_events: {
+    label: 'Virtual Attendance',
+    description: 'Simulated terminal punch records shown in Recent Terminal Scans.',
+    primaryKey: 'id',
+    orderBy: 'created_at DESC',
+    columns: [
+      'id',
+      'device_serial',
+      'employee_id',
+      'employee_name',
+      'direction',
+      'event_timestamp',
+      'outcome',
+      'http_status',
+      'source',
+      'payload_sent',
+      'error_message',
+      'created_at',
+    ],
+    editableColumns: {
+      employee_id: { type: 'text', maxLength: 64, label: 'Employee ID' },
+      employee_name: { type: 'text', maxLength: 128, label: 'Employee Name' },
+      direction: { type: 'enum', values: ['IN', 'OUT'], label: 'Direction' },
+      event_timestamp: { type: 'text', maxLength: 64, label: 'Event Timestamp' },
+      outcome: {
+        type: 'enum',
+        values: ['ACCEPTED', 'DUPLICATE', 'REJECTED', 'NETWORK_ERROR'],
+        label: 'Outcome',
+      },
+      error_message: { type: 'nullable_text', maxLength: 512, label: 'Error / Note' },
+    },
+  },
+  adms_events: {
+    label: 'ADMS Events',
+    description: 'Persisted gateway attendance events and delivery states.',
+    primaryKey: 'id',
+    orderBy: 'received_at DESC',
+    columns: [
+      'id',
+      'device_serial',
+      'event_origin',
+      'endpoint',
+      'table_name',
+      'status',
+      'delivery_status',
+      'retry_count',
+      'delivery_attempts',
+      'last_error',
+      'delivery_last_error',
+      'received_at',
+      'processed_at',
+      'delivered_at',
+    ],
+    editableColumns: {
+      status: {
+        type: 'enum',
+        values: ['RECEIVED', 'PENDING_PROCESSING', 'PROCESSING', 'PROCESSED', 'PROCESSING_FAILED'],
+        label: 'Processing Status',
+      },
+      delivery_status: {
+        type: 'enum',
+        values: ['PENDING_DELIVERY', 'DELIVERING', 'DELIVERED', 'DELIVERY_FAILED'],
+        label: 'Delivery Status',
+      },
+      last_error: { type: 'nullable_text', maxLength: 512, label: 'Processing Error' },
+      delivery_last_error: { type: 'nullable_text', maxLength: 512, label: 'Delivery Error' },
+    },
+  },
+  devices: {
+    label: 'Devices',
+    description: 'Registered physical and mirrored virtual gateway devices.',
+    primaryKey: 'device_id',
+    orderBy: 'device_id ASC',
+    columns: [
+      'device_id',
+      'display_name',
+      'serial_number',
+      'manufacturer',
+      'model',
+      'firmware_version',
+      'protocol',
+      'device_origin',
+      'registration_status',
+      'last_communication_at',
+      'updated_at',
+    ],
+    editableColumns: {
+      display_name: { type: 'nullable_text', maxLength: 128, label: 'Display Name' },
+      manufacturer: { type: 'nullable_text', maxLength: 128, label: 'Manufacturer' },
+      model: { type: 'nullable_text', maxLength: 128, label: 'Model' },
+      firmware_version: { type: 'nullable_text', maxLength: 64, label: 'Firmware Version' },
+      registration_status: {
+        type: 'enum',
+        values: ['ENABLED', 'DISABLED'],
+        label: 'Registration Status',
+      },
+    },
+  },
+  virtual_devices: {
+    label: 'Virtual Devices',
+    description: 'Simulated eSSL K30 Pro terminal configurations.',
+    primaryKey: 'id',
+    orderBy: 'created_at DESC',
+    columns: [
+      'id',
+      'display_name',
+      'serial_number',
+      'manufacturer',
+      'model',
+      'firmware_version',
+      'device_ip',
+      'wifi_network_name',
+      'gateway_host',
+      'gateway_port',
+      'lifecycle_state',
+      'connection_state',
+      'network_fault',
+      'updated_at',
+    ],
+    editableColumns: {
+      display_name: { type: 'text', maxLength: 128, label: 'Display Name' },
+      firmware_version: { type: 'text', maxLength: 64, label: 'Firmware Version' },
+      device_ip: { type: 'text', maxLength: 64, label: 'Device IP' },
+      wifi_network_name: { type: 'text', maxLength: 64, label: 'Wi-Fi Network Name' },
+      gateway_host: { type: 'loopback_host', maxLength: 64, label: 'Gateway Host' },
+      gateway_port: { type: 'integer', min: 1, max: 65535, label: 'Gateway Port' },
+    },
+  },
+  mock_ping_deliveries: {
+    label: 'Mock Ping Deliveries',
+    description: 'Development-only local Ping delivery ledger (view & delete).',
+    primaryKey: 'id',
+    orderBy: 'received_at DESC',
+    columns: [
+      'id',
+      'gateway_event_id',
+      'device_serial',
+      'source',
+      'http_status',
+      'duplicate',
+      'received_at',
+    ],
+    editableColumns: {},
+  },
+  communication_logs: {
+    label: 'Communication Logs',
+    description: 'Redacted inbound ADMS request logs (view & delete).',
+    primaryKey: 'id',
+    orderBy: 'timestamp DESC',
+    columns: [
+      'id',
+      'timestamp',
+      'device_serial',
+      'method',
+      'endpoint',
+      'auth_outcome',
+      'persistence_outcome',
+      'status_code',
+      'duration_ms',
+      'error_category',
+    ],
+    editableColumns: {},
+  },
+  virtual_comm_logs: {
+    label: 'Virtual Comm Logs',
+    description: 'Redacted outbound virtual terminal logs (view & delete).',
+    primaryKey: 'id',
+    orderBy: 'timestamp DESC',
+    columns: [
+      'id',
+      'device_serial',
+      'timestamp',
+      'operation',
+      'method',
+      'endpoint',
+      'request_payload',
+      'response_status',
+      'success',
+      'scenario',
+      'error_message',
+    ],
+    editableColumns: {},
+  },
+  gateway_settings: {
+    label: 'Gateway Settings',
+    description: 'Non-secret operational key/value settings.',
+    primaryKey: 'key',
+    orderBy: 'key ASC',
+    columns: ['key', 'value', 'updated_at'],
+    editableColumns: {
+      value: { type: 'text', maxLength: 256, label: 'Value' },
+    },
+  },
+});
 
 const COMMAND_CATALOG = Object.freeze([
   {
@@ -230,6 +427,7 @@ class GatewayOperationsService {
       tableName: evt.tableName,
       status: evt.status,
       deliveryStatus: evt.deliveryStatus,
+      eventOrigin: evt.eventOrigin || 'physical',
       lastError: evt.lastError,
       deliveryLastError: evt.deliveryLastError,
       receivedAt: evt.receivedAt,
@@ -482,8 +680,12 @@ class GatewayOperationsService {
     return [header, ...lines].join('\n');
   }
 
-  listDevicesWithDiagnostics() {
-    const devices = this.deviceRegistrationService.listDevices();
+  listDevicesWithDiagnostics(options = {}) {
+    const rawOrigin = options && options.origin ? String(options.origin).trim().toLowerCase() : 'all';
+    const origin = rawOrigin === 'physical' || rawOrigin === 'virtual' ? rawOrigin : 'all';
+    const devices = this.deviceRegistrationService.listDevices({
+      origin: origin === 'all' ? null : origin,
+    });
     return devices.map((device) => {
       const diagnostics = this.deviceManager.getDeviceStatus(device.deviceId);
       return {
@@ -494,6 +696,7 @@ class GatewayOperationsService {
         model: device.model,
         firmwareVersion: device.firmwareVersion,
         protocol: device.protocol || 'unknown',
+        deviceOrigin: device.deviceOrigin || 'physical',
         networkConfig: device.networkConfig,
         registrationStatus: device.registrationStatus,
         hasAuthConfigRef: Boolean(device.authConfigRef),
@@ -541,6 +744,10 @@ class GatewayOperationsService {
       conditions.push('normalized_events_json LIKE ?');
       params.push(`%${String(filters.employee).trim()}%`);
     }
+    if (filters.origin === 'physical' || filters.origin === 'simulated') {
+      conditions.push('event_origin = ?');
+      params.push(filters.origin);
+    }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const limit = Math.max(1, Math.min(Number.parseInt(String(filters.limit || '50'), 10) || 50, 200));
@@ -560,6 +767,7 @@ class GatewayOperationsService {
         id: row.id,
         deviceSerial: row.device_serial,
         deviceId: row.device_id,
+        eventOrigin: row.event_origin || 'physical',
         endpoint: row.endpoint,
         tableName: row.table_name,
         employeeUserId: firstRecord ? firstRecord.employeeUserId || null : null,
@@ -909,9 +1117,241 @@ class GatewayOperationsService {
   runBackup() {
     return createDatabaseBackup(this.connection, this.backupDir);
   }
+
+  _getAllowedTableSpec(tableName) {
+    const key = String(tableName || '').trim();
+    if (!Object.prototype.hasOwnProperty.call(DATA_EXPLORER_TABLES, key)) {
+      const err = new Error(`Table "${key}" is not exposed in the Data Explorer.`);
+      err.statusCode = 404;
+      err.code = 'TABLE_NOT_ALLOWED';
+      throw err;
+    }
+    return { name: key, spec: DATA_EXPLORER_TABLES[key] };
+  }
+
+  listDataTables() {
+    const db = this.connection.getInstance();
+    return Object.entries(DATA_EXPLORER_TABLES).map(([name, spec]) => {
+      const countRow = db.prepare(`SELECT COUNT(*) AS count FROM "${name}"`).get();
+      return {
+        name,
+        label: spec.label,
+        description: spec.description,
+        primaryKey: spec.primaryKey,
+        columns: spec.columns,
+        editableColumns: spec.editableColumns,
+        rowCount: Number(countRow?.count || 0),
+      };
+    });
+  }
+
+  getDataTableRows(tableName, options = {}) {
+    const { name, spec } = this._getAllowedTableSpec(tableName);
+    const db = this.connection.getInstance();
+    const limit = Math.max(1, Math.min(Number.parseInt(String(options.limit || '50'), 10) || 50, 200));
+    const offset = Math.max(0, Number.parseInt(String(options.offset || '0'), 10) || 0);
+    const selectCols = spec.columns.map((c) => `"${c}"`).join(', ');
+    const totalRow = db.prepare(`SELECT COUNT(*) AS count FROM "${name}"`).get();
+    const rows = db
+      .prepare(`SELECT ${selectCols} FROM "${name}" ORDER BY ${spec.orderBy} LIMIT ? OFFSET ?`)
+      .all(limit, offset);
+    return {
+      table: {
+        name,
+        label: spec.label,
+        description: spec.description,
+        primaryKey: spec.primaryKey,
+        columns: spec.columns,
+        editableColumns: spec.editableColumns,
+      },
+      rows,
+      total: Number(totalRow?.count || 0),
+      limit,
+      offset,
+    };
+  }
+
+  updateDataTableRow(tableName, id, patch = {}) {
+    const { name, spec } = this._getAllowedTableSpec(tableName);
+    const editableEntries = Object.entries(spec.editableColumns);
+    if (editableEntries.length === 0) {
+      const err = new Error(`Table "${name}" is read-only (rows may be viewed or deleted).`);
+      err.statusCode = 400;
+      err.code = 'TABLE_READ_ONLY';
+      throw err;
+    }
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      const err = new Error('Update payload must be a plain object.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const db = this.connection.getInstance();
+    const existing = db
+      .prepare(`SELECT * FROM "${name}" WHERE "${spec.primaryKey}" = ?`)
+      .get(String(id));
+    if (!existing) {
+      const err = new Error(`Row "${id}" not found in "${name}".`);
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const sets = [];
+    const params = [];
+    const validatedValues = {};
+
+    for (const [col, rule] of editableEntries) {
+      if (!Object.prototype.hasOwnProperty.call(patch, col)) {
+        continue;
+      }
+      const raw = patch[col];
+      let val;
+      if (rule.type === 'enum') {
+        val = String(raw ?? '').trim().toUpperCase();
+        if (!rule.values.includes(val)) {
+          const err = new Error(`Invalid value "${val}" for ${col}. Expected one of: ${rule.values.join(', ')}.`);
+          err.statusCode = 400;
+          throw err;
+        }
+      } else if (rule.type === 'integer') {
+        const parsed = Number.parseInt(String(raw), 10);
+        if (!Number.isInteger(parsed) || parsed < rule.min || parsed > rule.max) {
+          const err = new Error(`${col} must be an integer between ${rule.min} and ${rule.max}.`);
+          err.statusCode = 400;
+          throw err;
+        }
+        val = parsed;
+      } else if (rule.type === 'loopback_host') {
+        val = String(raw ?? '').trim();
+        buildGatewayBaseUrl(val, existing.gateway_port || 3000);
+      } else if (rule.type === 'nullable_text') {
+        const trimmed = raw === null || raw === undefined ? '' : String(raw).trim();
+        val = trimmed === '' ? null : trimmed.slice(0, rule.maxLength || 256);
+      } else {
+        const trimmed = String(raw ?? '').trim();
+        if (!trimmed) {
+          const err = new Error(`${col} cannot be empty.`);
+          err.statusCode = 400;
+          throw err;
+        }
+        val = trimmed.slice(0, rule.maxLength || 256);
+      }
+      sets.push(`"${col}" = ?`);
+      params.push(val);
+      validatedValues[col] = val;
+    }
+
+    if (sets.length === 0) {
+      const err = new Error('No editable fields provided.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (name === 'virtual_attendance_events' && typeof existing.payload_sent === 'string') {
+      const parts = existing.payload_sent.split('\t');
+      if (parts.length >= 3) {
+        if (validatedValues.employee_id !== undefined) {
+          parts[0] = validatedValues.employee_id;
+        }
+        if (validatedValues.direction !== undefined) {
+          parts[2] = validatedValues.direction === 'OUT' ? '1' : '0';
+        }
+        sets.push('"payload_sent" = ?');
+        params.push(parts.join('\t'));
+      }
+    }
+
+    if (spec.columns.includes('updated_at')) {
+      sets.push('"updated_at" = ?');
+      params.push(new Date().toISOString());
+    }
+
+    params.push(String(id));
+    db.prepare(`UPDATE "${name}" SET ${sets.join(', ')} WHERE "${spec.primaryKey}" = ?`).run(...params);
+
+    const selectCols = spec.columns.map((c) => `"${c}"`).join(', ');
+    const updated = db
+      .prepare(`SELECT ${selectCols} FROM "${name}" WHERE "${spec.primaryKey}" = ?`)
+      .get(String(id));
+    this.emit('data_updated', { table: name, id: String(id), action: 'updated' });
+    return updated;
+  }
+
+  deleteDataTableRow(tableName, id) {
+    const { name, spec } = this._getAllowedTableSpec(tableName);
+    const db = this.connection.getInstance();
+    const existing = db
+      .prepare(`SELECT * FROM "${name}" WHERE "${spec.primaryKey}" = ?`)
+      .get(String(id));
+    if (!existing) {
+      const err = new Error(`Row "${id}" not found in "${name}".`);
+      err.statusCode = 404;
+      throw err;
+    }
+
+    if (name === 'devices') {
+      const hasEvents = db.prepare('SELECT 1 FROM adms_events WHERE device_id = ? LIMIT 1').get(String(id));
+      if (hasEvents) {
+        const err = new Error('Cannot delete a device that still has linked adms_events records. Delete those events first or disable the device.');
+        err.statusCode = 409;
+        throw err;
+      }
+      db.prepare('DELETE FROM push_comm_keys WHERE device_id = ?').run(String(id));
+    }
+
+    this.connection.runInTransaction((txDb) => {
+      txDb.prepare(`DELETE FROM "${name}" WHERE "${spec.primaryKey}" = ?`).run(String(id));
+
+      const linkedEventId =
+        name === 'virtual_attendance_events'
+          ? existing.gateway_event_id
+          : name === 'adms_events'
+            ? existing.id
+            : null;
+
+      if (linkedEventId) {
+        txDb.prepare('DELETE FROM mock_ping_deliveries WHERE gateway_event_id = ?').run(linkedEventId);
+        txDb.prepare('DELETE FROM communication_logs WHERE event_id = ?').run(linkedEventId);
+        txDb.prepare('DELETE FROM virtual_comm_logs WHERE gateway_event_id = ?').run(linkedEventId);
+        if (name === 'virtual_attendance_events') {
+          txDb
+            .prepare("DELETE FROM adms_events WHERE id = ? AND event_origin = 'simulated'")
+            .run(linkedEventId);
+        } else if (name === 'adms_events') {
+          txDb
+            .prepare('DELETE FROM virtual_attendance_events WHERE gateway_event_id = ?')
+            .run(linkedEventId);
+        }
+        txDb
+          .prepare(
+            'UPDATE devices SET last_received_event_id = NULL WHERE last_received_event_id = ?'
+          )
+          .run(linkedEventId);
+      }
+    });
+
+    this.emit('data_updated', { table: name, id: String(id), action: 'deleted' });
+    return { deleted: true, table: name, id: String(id) };
+  }
+
+  exportDataTableJson(tableName) {
+    const { name, spec } = this._getAllowedTableSpec(tableName);
+    const db = this.connection.getInstance();
+    const selectCols = spec.columns.map((c) => `"${c}"`).join(', ');
+    const rows = db
+      .prepare(`SELECT ${selectCols} FROM "${name}" ORDER BY ${spec.orderBy} LIMIT 1000`)
+      .all();
+    return {
+      table: name,
+      exportedAt: new Date().toISOString(),
+      count: rows.length,
+      rows,
+    };
+  }
 }
 
 module.exports = {
   COMMAND_CATALOG,
+  DATA_EXPLORER_TABLES,
   GatewayOperationsService,
 };

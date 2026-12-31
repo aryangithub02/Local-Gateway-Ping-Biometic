@@ -26,7 +26,11 @@ const {createRequestLogger, sanitizeUrlForLogging} = require('./pushcommkey-rese
 };
 
 const {createAdmsRouter} = require('./pushcommkey-research/src/routes/admsRoutes.js') as {
-  createAdmsRouter: (options?: {eventService?: unknown; deviceManager?: unknown}) => express.Router;
+  createAdmsRouter: (options?: {
+    authMiddleware?: express.RequestHandler;
+    eventService?: unknown;
+    deviceManager?: unknown;
+  }) => express.Router;
 };
 
 const {createDashboardRouter} = require('./pushcommkey-research/src/routes/dashboardRoutes.js') as {
@@ -37,7 +41,73 @@ const {createDashboardRouter} = require('./pushcommkey-research/src/routes/dashb
     eventRepository: unknown;
     liveEventBus: unknown;
     config: Record<string, unknown>;
+    databaseConnection?: unknown;
+    healthMonitor?: unknown;
+    logger?: unknown;
+    serviceManager?: unknown;
   }) => express.Router;
+};
+
+const {RotatingLogger} = require('./pushcommkey-research/src/service/rotatingLogger.js') as {
+  RotatingLogger: new (options: Record<string, unknown>) => {
+    info: (component: string, message: string, meta?: Record<string, unknown>) => void;
+    warn: (component: string, message: string, meta?: Record<string, unknown>) => void;
+    error: (component: string, message: string, meta?: Record<string, unknown>) => void;
+  };
+};
+
+const {HealthMonitor} = require('./pushcommkey-research/src/service/healthMonitor.js') as {
+  HealthMonitor: new (options: Record<string, unknown>) => {
+    start: () => boolean;
+    stop: () => void;
+    setHttpListening: (listening: boolean) => void;
+    getStatus: () => Record<string, unknown>;
+  };
+};
+
+const {WindowsServiceManager} = require('./pushcommkey-research/src/service/windowsServiceManager.js') as {
+  WindowsServiceManager: new (options: Record<string, unknown>) => unknown;
+};
+
+const {createVirtualDeviceRouter} = require('./pushcommkey-research/src/routes/virtualDeviceRoutes.js') as {
+  createVirtualDeviceRouter: (options: {
+    virtualDeviceService: unknown;
+    mockPingServer?: unknown;
+    config: Record<string, unknown>;
+  }) => express.Router;
+};
+
+const {SqliteKeyStorage} = require('./pushcommkey-research/src/storage/sqliteKeyStorage.js') as {
+  SqliteKeyStorage: new (connection: unknown) => unknown;
+};
+
+const {KeyManagementService} = require('./pushcommkey-research/src/services/keyManagementService.js') as {
+  KeyManagementService: new (storage: unknown) => unknown;
+};
+
+const {createCredentialExtractor} = require('./pushcommkey-research/src/services/credentialExtractor/credentialExtractor.js') as {
+  createCredentialExtractor: (strategy: string, options?: Record<string, unknown>) => unknown;
+};
+require('./pushcommkey-research/src/services/credentialExtractor/developmentExtractor.js');
+
+const {createAuthenticationMiddleware} = require('./pushcommkey-research/src/middleware/authenticationMiddleware.js') as {
+  createAuthenticationMiddleware: (options: Record<string, unknown>) => express.RequestHandler;
+};
+
+const {MockPingServer} = require('./pushcommkey-research/src/integrations/ping/mockPingServer.js') as {
+  MockPingServer: new (options?: Record<string, unknown>) => {
+    start: () => Promise<string>;
+    stop: () => Promise<void>;
+    baseUrl: string | null;
+    mode: string;
+    requestCount: number;
+  };
+};
+
+const {VirtualDeviceService} = require('./pushcommkey-research/src/virtual/virtualDeviceService.js') as {
+  VirtualDeviceService: new (options: Record<string, unknown>) => {
+    recordMockPingDelivery: (entry: Record<string, unknown>) => void;
+  };
 };
 
 const {createDatabaseConnection} = require('./pushcommkey-research/src/database/connection.js') as {
@@ -111,7 +181,7 @@ const {TcpDeviceAdapter} = require('./pushcommkey-research/src/devices/adapters/
 
 const {DeviceRegistrationService} = require('./pushcommkey-research/src/devices/services/deviceRegistrationService.js') as {
   DeviceRegistrationService: new (connection: unknown) => {
-    listDevices: () => unknown[];
+    listDevices: (options?: {origin?: string}) => unknown[];
   };
 };
 
@@ -243,11 +313,70 @@ async function startServer(): Promise<void> {
     logEvents: true,
   });
 
-  const pingApiEnabled = process.env.PING_API_ENABLED === 'true';
-  const pingMode = (process.env.PING_API_MODE || (IS_PRODUCTION ? 'https' : 'mock')).toLowerCase();
-  const pingBaseUrl = (process.env.PING_API_BASE_URL || '').trim();
+  const keyStorage = new SqliteKeyStorage(dbConnection);
+  const keyManagementService = new KeyManagementService(keyStorage);
+  const authEnabled = IS_PRODUCTION || process.env.AUTH_ENABLED !== 'false';
+  const authHeaderName = (process.env.AUTH_DEV_HEADER_NAME || 'x-dev-pushcommkey').trim().toLowerCase();
+  const credentialExtractor = createCredentialExtractor('development', {
+    source: (process.env.AUTH_DEV_EXTRACTOR_SOURCE || 'header').trim().toLowerCase(),
+    headerName: authHeaderName,
+    queryParam: (process.env.AUTH_DEV_QUERY_PARAM || 'dev_pushcommkey').trim(),
+    bodyField: (process.env.AUTH_DEV_BODY_FIELD || 'dev_pushcommkey').trim(),
+  });
+  const authMiddleware = createAuthenticationMiddleware({
+    enabled: authEnabled,
+    isProduction: IS_PRODUCTION,
+    extractor: credentialExtractor,
+    keyManagementService,
+    exposeFailureReasons: !IS_PRODUCTION,
+    logEvents: process.env.LOG_AUTH_EVENTS !== 'false',
+  });
+
+  const liveEventBus = new LiveEventBus();
+  const virtualDeviceService = new VirtualDeviceService({
+    databaseConnection: dbConnection,
+    deviceRegistrationService,
+    keyManagementService,
+    eventRepository,
+    liveEventBus,
+    defaultGatewayHost: '127.0.0.1',
+    defaultGatewayPort: PORT,
+    authHeaderName,
+  });
+
+  // Start the development-only MockPingServer when no external Ping API URL is configured.
+  const externalPingUrl = (process.env.PING_API_BASE_URL || '').trim();
+  const useEmbeddedMockPing = !IS_PRODUCTION && !externalPingUrl;
+  let mockPingServer: {
+    start: () => Promise<string>;
+    stop: () => Promise<void>;
+    baseUrl: string | null;
+    mode: string;
+    requestCount: number;
+  } | null = null;
+  let resolvedPingBaseUrl = externalPingUrl;
+
+  if (useEmbeddedMockPing) {
+    mockPingServer = new MockPingServer({
+      nodeEnv: NODE_ENV,
+      host: '127.0.0.1',
+      port: 0,
+      ingestPath: process.env.PING_API_INGEST_PATH || '/api/v1/attendance/events',
+      onDelivery: (entry: Record<string, unknown>) => {
+        virtualDeviceService.recordMockPingDelivery(entry);
+      },
+    });
+    resolvedPingBaseUrl = await mockPingServer.start();
+  }
+
+  const pingApiEnabled = useEmbeddedMockPing || process.env.PING_API_ENABLED === 'true';
+  const pingMode = useEmbeddedMockPing
+    ? 'mock'
+    : (process.env.PING_API_MODE || (IS_PRODUCTION ? 'https' : 'mock')).toLowerCase();
+  const pingBaseUrl = resolvedPingBaseUrl;
   const pingToken = (process.env.PING_API_TOKEN || '').trim();
-  const pingWorkerEnabled = pingApiEnabled && process.env.PING_WORKER_ENABLED === 'true';
+  const pingWorkerEnabled =
+    useEmbeddedMockPing || (pingApiEnabled && process.env.PING_WORKER_ENABLED === 'true');
   const diagnosticsToken = (process.env.DIAGNOSTICS_API_TOKEN || '').trim();
 
   const pingClient = new PingApiClient({
@@ -274,7 +403,6 @@ async function startServer(): Promise<void> {
     logEvents: true,
   });
 
-  const liveEventBus = new LiveEventBus();
   const gatewayConfig = {
     nodeEnv: NODE_ENV,
     isProduction: IS_PRODUCTION,
@@ -288,7 +416,7 @@ async function startServer(): Promise<void> {
       foreignKeys: true,
     },
     auth: {
-      enabled: process.env.AUTH_ENABLED === 'true' || IS_PRODUCTION,
+      enabled: authEnabled,
     },
     diagnostics: {
       token: diagnosticsToken,
@@ -344,13 +472,47 @@ async function startServer(): Promise<void> {
     },
   });
 
+  const serviceLogger = new RotatingLogger({
+    logDir: path.join(PROJECT_ROOT, 'logs'),
+    fileName: 'gateway.log',
+    maxFileSizeBytes: 10 * 1024 * 1024,
+    maxFiles: 14,
+    retentionDays: 30,
+    mirrorToConsole: false,
+  });
+  const serviceManager = new WindowsServiceManager({
+    serviceName: process.env.SERVICE_NAME || 'BiometricGateway',
+    displayName: process.env.SERVICE_DISPLAY_NAME || 'Biometric Gateway Service',
+    allowControl: process.env.ALLOW_DASHBOARD_SERVICE_CONTROL === 'true',
+  });
+  const healthMonitor = new HealthMonitor({
+    databaseConnection: dbConnection,
+    eventWorker,
+    pingDeliveryWorker,
+    deviceRegistrationService,
+    eventRepository,
+    logger: serviceLogger,
+    config: gatewayConfig,
+    dataDir: path.join(PROJECT_ROOT, 'data'),
+    checkIntervalMs: 30000,
+  });
+
   try {
     eventWorker.start();
     if (pingWorkerEnabled) {
       pingDeliveryWorker.start();
     }
+    healthMonitor.start();
+    serviceLogger.info('service', 'Biometric Gateway preview server started.', {
+      environment: NODE_ENV,
+      port: PORT,
+    });
   } catch (error) {
+    healthMonitor.stop();
     await eventWorker.stop();
+    if (mockPingServer) {
+      await mockPingServer.stop();
+    }
     dbConnection.close();
     throw error;
   }
@@ -396,11 +558,21 @@ async function startServer(): Promise<void> {
       },
       devices: {
         adapters: deviceAdapterRegistry.listAdapters(),
-        registeredCount: deviceRegistrationService.listDevices().length,
+        registeredCount: deviceRegistrationService.listDevices({origin: 'physical'}).length,
       },
       timestamp: new Date().toISOString(),
     });
   });
+
+  // Virtual eSSL K30 Pro simulator routes (strictly disabled in production).
+  app.use(
+    '/api/v1/virtual',
+    createVirtualDeviceRouter({
+      virtualDeviceService,
+      mockPingServer,
+      config: gatewayConfig,
+    }),
+  );
 
   // Operational dashboard REST + SSE API.
   app.use(
@@ -412,6 +584,10 @@ async function startServer(): Promise<void> {
       eventRepository,
       liveEventBus,
       config: gatewayConfig,
+      databaseConnection: dbConnection,
+      healthMonitor,
+      logger: serviceLogger,
+      serviceManager,
     }),
   );
 
@@ -423,8 +599,8 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // ADMS device ingestion endpoints.
-  app.use('/iclock', createAdmsRouter({eventService, deviceManager}));
+  // ADMS device ingestion endpoints (protected by shared authentication middleware).
+  app.use('/iclock', createAdmsRouter({authMiddleware, eventService, deviceManager}));
   app.use('/iclock', (req: Request, res: Response) => {
     res.status(404).json({
       error: 'Not Found',
@@ -500,6 +676,7 @@ async function startServer(): Promise<void> {
   }
 
   const server = app.listen(PORT, HOST, () => {
+    healthMonitor.setHttpListening(true);
     console.log(`Local Biometric Gateway listening on http://${HOST}:${PORT} [${NODE_ENV}]`);
   });
 
@@ -510,12 +687,16 @@ async function startServer(): Promise<void> {
     }
     shuttingDown = true;
     console.log(`Received ${signal}; shutting down gateway gracefully...`);
+    healthMonitor.setHttpListening(false);
+    healthMonitor.stop();
+    serviceLogger.info('service', `Received ${signal}; shutting down gracefully.`);
     server.close(async () => {
       try {
         await Promise.allSettled([
           eventWorker.stop(),
           pingDeliveryWorker.stop(),
           deviceManager.shutdown(),
+          mockPingServer ? mockPingServer.stop() : Promise.resolve(),
         ]);
       } finally {
         dbConnection.close();

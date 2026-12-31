@@ -41,7 +41,7 @@ test('SQLite enables WAL mode, foreign keys, busy timeout, and idempotent migrat
   try {
     const conn = createDatabaseConnection({ path: dbPath, busyTimeoutMs: 4000, walMode: true });
     const first = initializeDatabase(conn);
-    assert.deepEqual(first.appliedVersions, ['001', '002', '003', '004', '005']);
+    assert.deepEqual(first.appliedVersions, ['001', '002', '003', '004', '005', '006']);
     assert.equal(first.pragmas.journalMode, 'wal');
     assert.equal(first.pragmas.foreignKeys, 1);
     assert.equal(first.pragmas.busyTimeout, 4000);

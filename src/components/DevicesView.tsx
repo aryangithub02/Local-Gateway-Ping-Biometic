@@ -47,6 +47,13 @@ export function DevicesView({devices, loading, onRefresh, onError}: DevicesViewP
   const [saving, setSaving] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [originFilter, setOriginFilter] = useState<'all' | 'physical' | 'virtual'>('all');
+
+  const filteredDevices = devices.filter((device) => {
+    const origin = device.deviceOrigin === 'virtual' ? 'virtual' : 'physical';
+    if (originFilter === 'all') return true;
+    return origin === originFilter;
+  });
 
   const openCreate = () => {
     setEditingId(null);
@@ -149,17 +156,33 @@ export function DevicesView({devices, loading, onRefresh, onError}: DevicesViewP
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-sm text-zinc-400">
-            Newly registered devices report <span className="text-zinc-200">Unknown</span> connectivity until real communication is observed.
+            Physical and virtual devices registered with the gateway. Virtual terminals are automatically synced from Virtual Devices and labelled <span className="font-mono text-amber-400">VIRTUAL</span>.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-500 whitespace-nowrap shrink-0"
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          Register device
-        </button>
+        <div className="flex items-center gap-3 shrink-0">
+          <select
+            aria-label="Filter devices by origin"
+            value={originFilter}
+            onChange={(e) => setOriginFilter(e.target.value as 'all' | 'physical' | 'virtual')}
+            className="rounded-md border border-zinc-800 bg-[#111113] px-3 py-2 text-xs text-zinc-200 focus:border-blue-500 focus:outline-none"
+          >
+            <option value="all">All origins ({devices.length})</option>
+            <option value="physical">
+              Physical ({devices.filter((d) => d.deviceOrigin !== 'virtual').length})
+            </option>
+            <option value="virtual">
+              Virtual ({devices.filter((d) => d.deviceOrigin === 'virtual').length})
+            </option>
+          </select>
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-500 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Register device
+          </button>
+        </div>
       </div>
 
       {showForm && (
@@ -325,19 +348,27 @@ export function DevicesView({devices, loading, onRefresh, onError}: DevicesViewP
               <div key={idx} className="h-10 animate-pulse rounded bg-zinc-900" />
             ))}
           </div>
-        ) : devices.length === 0 ? (
+        ) : filteredDevices.length === 0 ? (
           <div className="px-6 py-12 text-center">
-            <p className="text-sm font-medium text-zinc-200">No biometric devices registered</p>
-            <p className="mt-1 text-xs text-zinc-500">
-              Register your physical eSSL terminal serial number to associate incoming uploads and diagnostics.
+            <p className="text-sm font-medium text-zinc-200">
+              {devices.length === 0
+                ? 'No biometric devices registered'
+                : `No ${originFilter} devices registered`}
             </p>
-            <button
-              type="button"
-              onClick={openCreate}
-              className="mt-4 rounded-md bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500"
-            >
-              Register first device
-            </button>
+            <p className="mt-1 text-xs text-zinc-500">
+              {devices.length === 0
+                ? 'Register a physical terminal serial number or create a virtual K30 Pro terminal under Virtual Devices.'
+                : 'Switch the origin filter to view all registered devices.'}
+            </p>
+            {devices.length === 0 && (
+              <button
+                type="button"
+                onClick={openCreate}
+                className="mt-4 rounded-md bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+              >
+                Register first device
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -345,6 +376,7 @@ export function DevicesView({devices, loading, onRefresh, onError}: DevicesViewP
               <thead className="border-b border-zinc-800 text-zinc-400">
                 <tr>
                   <th className="px-4 py-3 font-medium">Device</th>
+                  <th className="px-3 py-3 font-medium">Origin</th>
                   <th className="px-3 py-3 font-medium">Serial number</th>
                   <th className="px-3 py-3 font-medium">Model / Firmware</th>
                   <th className="px-3 py-3 font-medium">Protocol</th>
@@ -356,10 +388,21 @@ export function DevicesView({devices, loading, onRefresh, onError}: DevicesViewP
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/70">
-                {devices.map((device) => (
+                {filteredDevices.map((device) => (
                   <tr key={device.deviceId} className="hover:bg-zinc-900/60">
                     <td className="px-4 py-3 text-zinc-100 whitespace-nowrap">
                       {device.displayName || device.deviceId}
+                    </td>
+                    <td className="px-3 py-3 whitespace-nowrap">
+                      <span
+                        className={
+                          device.deviceOrigin === 'virtual'
+                            ? 'font-mono text-[10px] font-semibold tracking-wider text-amber-400'
+                            : 'font-mono text-[10px] font-semibold tracking-wider text-zinc-400'
+                        }
+                      >
+                        {device.deviceOrigin === 'virtual' ? 'VIRTUAL' : 'PHYSICAL'}
+                      </span>
                     </td>
                     <td className="px-3 py-3 font-mono text-zinc-300 whitespace-nowrap">
                       {device.serialNumber || '—'}
@@ -443,6 +486,18 @@ export function DevicesView({devices, loading, onRefresh, onError}: DevicesViewP
             </button>
           </div>
           <dl className="grid grid-cols-2 gap-4 text-xs sm:grid-cols-4">
+            <div>
+              <dt className="text-zinc-500">Origin</dt>
+              <dd className="mt-1 font-mono text-xs font-semibold">
+                <span
+                  className={
+                    selectedDevice.deviceOrigin === 'virtual' ? 'text-amber-400' : 'text-zinc-300'
+                  }
+                >
+                  {selectedDevice.deviceOrigin === 'virtual' ? 'VIRTUAL (SIMULATED)' : 'PHYSICAL'}
+                </span>
+              </dd>
+            </div>
             <div>
               <dt className="text-zinc-500">Manufacturer</dt>
               <dd className="mt-1 text-zinc-200">{selectedDevice.manufacturer || '—'}</dd>

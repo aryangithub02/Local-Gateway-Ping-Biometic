@@ -164,10 +164,99 @@ function restoreDatabaseBackup(backupPath, targetPath) {
   };
 }
 
+/**
+ * Prune expired or excess SQLite backup files inside backupDir.
+ * Always keeps at least 1 newest verified backup when backups exist.
+ */
+function pruneOldBackups(backupDir, options = {}) {
+  if (!backupDir || !fs.existsSync(backupDir)) {
+    return { removed: [] };
+  }
+  const retentionDays =
+    Number.isInteger(options.retentionDays) && options.retentionDays >= 1
+      ? options.retentionDays
+      : 30;
+  const maxBackups =
+    Number.isInteger(options.maxBackups) && options.maxBackups >= 1 ? options.maxBackups : 30;
+  const nowMs = typeof options.nowMs === 'number' ? options.nowMs : Date.now();
+  const cutoffMs = nowMs - retentionDays * 24 * 60 * 60 * 1000;
+
+  const resolvedDir = path.resolve(backupDir);
+  const backups = listDatabaseBackups(resolvedDir); // Sorted newest first.
+  const removed = [];
+
+  for (let i = 0; i < backups.length; i += 1) {
+    // Always retain the most recent backup snapshot.
+    if (i === 0) {
+      continue;
+    }
+    const item = backups[i];
+    const createdMs = Date.parse(item.createdAt);
+    const overCount = i >= maxBackups;
+    const expired = Number.isFinite(createdMs) && createdMs < cutoffMs;
+    if (!overCount && !expired) {
+      continue;
+    }
+    const fullPath = path.resolve(resolvedDir, item.fileName);
+    if (!fullPath.startsWith(resolvedDir + path.sep)) {
+      continue;
+    }
+    fs.rmSync(fullPath, { force: true });
+    removed.push(item.fileName);
+  }
+
+  return { removed };
+}
+
+/**
+ * Start a non-blocking periodic backup scheduler with retention pruning.
+ */
+function startBackupScheduler(connection, backupDir, options = {}) {
+  const intervalMs =
+    Number.isInteger(options.intervalMs) && options.intervalMs >= 60000
+      ? options.intervalMs
+      : 24 * 60 * 60 * 1000; // Daily default
+  const retentionDays = options.retentionDays || 30;
+  const maxBackups = options.maxBackups || 30;
+  const logger = options.logger || null;
+
+  const runCycle = () => {
+    try {
+      const backup = createDatabaseBackup(connection, backupDir);
+      const pruned = pruneOldBackups(backupDir, { retentionDays, maxBackups });
+      if (logger && typeof logger.info === 'function') {
+        logger.info('backup', 'Scheduled SQLite backup completed.', {
+          fileName: backup.fileName,
+          sizeBytes: backup.sizeBytes,
+          prunedCount: pruned.removed.length,
+        });
+      }
+      return { ok: true, backup, pruned };
+    } catch (error) {
+      if (logger && typeof logger.error === 'function') {
+        logger.error('backup', `Scheduled SQLite backup failed: ${error.message}`);
+      }
+      return { ok: false, error: error.message };
+    }
+  };
+
+  const timer = setInterval(runCycle, intervalMs);
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+
+  return {
+    runNow: runCycle,
+    stop: () => clearInterval(timer),
+  };
+}
+
 module.exports = {
   verifyDatabaseIntegrity,
   validateBackupFile,
   createDatabaseBackup,
   listDatabaseBackups,
   restoreDatabaseBackup,
+  pruneOldBackups,
+  startBackupScheduler,
 };

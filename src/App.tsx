@@ -4,13 +4,16 @@ import {
   Activity,
   CloudUpload,
   Cpu,
+  Database,
   LayoutDashboard,
   ListOrdered,
   Menu,
   Radio,
   RefreshCw,
   ScrollText,
+  Server,
   Settings,
+  Smartphone,
   Terminal,
   X,
 } from 'lucide-react';
@@ -18,10 +21,13 @@ import {AttendanceEventsView} from './components/AttendanceEventsView';
 import {CloudSyncView} from './components/CloudSyncView';
 import {CommandsView} from './components/CommandsView';
 import {CommunicationLogsView} from './components/CommunicationLogsView';
+import {DataExplorerView} from './components/DataExplorerView';
 import {DevicesView} from './components/DevicesView';
 import {LiveMonitorView} from './components/LiveMonitorView';
 import {OverviewView} from './components/OverviewView';
+import {ServiceStatusView} from './components/ServiceStatusView';
 import {SettingsView} from './components/SettingsView';
+import {VirtualDevicesView} from './components/VirtualDevicesView';
 import {apiRequest, ApiError, getAdminToken, setAdminToken} from './lib/api';
 import type {DeviceItem, NavSection, OverviewResponse} from './types/gateway';
 
@@ -44,6 +50,12 @@ const NAV_ITEMS: NavDefinition[] = [
     label: 'Devices',
     description: 'Registered biometric terminals, protocols, and status controls',
     icon: Cpu,
+  },
+  {
+    id: 'virtual',
+    label: 'Virtual Devices',
+    description: 'Simulated eSSL K30 Pro terminal testing end-to-end gateway and Ping flows',
+    icon: Smartphone,
   },
   {
     id: 'live',
@@ -74,6 +86,18 @@ const NAV_ITEMS: NavDefinition[] = [
     label: 'Cloud Synchronization',
     description: 'Ping API readiness, delivery queue, and retry management',
     icon: CloudUpload,
+  },
+  {
+    id: 'data',
+    label: 'Data Explorer',
+    description: 'View, edit, delete, and export stored SQLite records safely',
+    icon: Database,
+  },
+  {
+    id: 'service',
+    label: 'Service Status',
+    description: 'Windows background service health, diagnostics, logs, and local network status',
+    icon: Server,
   },
   {
     id: 'settings',
@@ -436,6 +460,10 @@ export default function App() {
                 />
               )}
 
+              {section === 'virtual' && (
+                <VirtualDevicesView liveVersion={liveVersion} onError={setErrorMessage} />
+              )}
+
               {section === 'live' && (
                 <LiveMonitorView liveVersion={liveVersion} onError={setErrorMessage} />
               )}
@@ -462,6 +490,14 @@ export default function App() {
                   liveVersion={liveVersion}
                   onError={setErrorMessage}
                 />
+              )}
+
+              {section === 'data' && (
+                <DataExplorerView liveVersion={liveVersion} onError={setErrorMessage} />
+              )}
+
+              {section === 'service' && (
+                <ServiceStatusView liveVersion={liveVersion} onError={setErrorMessage} />
               )}
 
               {section === 'settings' && (
