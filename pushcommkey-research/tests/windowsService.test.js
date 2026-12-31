@@ -270,6 +270,14 @@ test('startGatewayService runs full lifecycle, exposes /api/v1/service/*, blocks
       (err) => err.code === 'DUPLICATE_INSTANCE'
     );
 
+    const rootJsonRes = await fetch(`${baseUrl}/`, { headers: { Accept: 'application/json' } });
+    assert.equal(rootJsonRes.status, 200);
+    assert.equal((await rootJsonRes.json()).status, 'ok');
+
+    const rootHtmlRes = await fetch(`${baseUrl}/`, { headers: { Accept: 'text/html' } });
+    assert.equal(rootHtmlRes.status, 200);
+    assert.match(await rootHtmlRes.text(), /Biometric Gateway Service/);
+
     const healthRes = await fetch(`${baseUrl}/health`);
     assert.equal(healthRes.status, 200);
     assert.equal((await healthRes.json()).status, 'ok');

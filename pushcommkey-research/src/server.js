@@ -301,6 +301,68 @@ function createApp(overrides = {}) {
     express.text({ type: hasNoContentType, limit: appConfig.bodyLimit, verify: captureRawBody })
   );
 
+  // Root status route so opening the standalone gateway URL in a browser shows clear non-secret status instead of 404.
+  app.get('/', (req, res) => {
+    const dbHealth = checkDatabaseHealth(databaseConnection);
+    const payload = {
+      service: 'Biometric Gateway Service',
+      status: dbHealth.ok ? 'ok' : 'degraded',
+      environment: appConfig.nodeEnv,
+      database: dbHealth.ok ? 'connected' : 'unavailable',
+      endpoints: {
+        health: '/health',
+        api: '/api/v1',
+        adms: '/iclock',
+      },
+      message: 'Background gateway service is running. The web dashboard is an optional separate interface.',
+    };
+
+    if (req.accepts(['html', 'json']) === 'html') {
+      const statusText = dbHealth.ok ? 'Running' : 'Degraded';
+      const statusColor = dbHealth.ok ? '#34d399' : '#fbbf24';
+      const dbText = dbHealth.ok ? 'Connected (SQLite)' : 'Unavailable';
+      return res
+        .status(dbHealth.ok ? 200 : 503)
+        .type('html')
+        .send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Biometric Gateway Service</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #09090b; color: #f4f4f5; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; box-sizing: border-box; }
+    .card { max-width: 480px; width: 100%; background: #111113; border: 1px solid #27272a; border-radius: 10px; padding: 24px; }
+    h1 { margin: 0 0 8px; font-size: 18px; }
+    .status { font-size: 13px; font-weight: 600; color: ${statusColor}; margin-bottom: 16px; }
+    p { margin: 0 0 16px; font-size: 13px; color: #a1a1aa; line-height: 1.5; }
+    dl { margin: 0; border-top: 1px solid #27272a; padding-top: 12px; font-size: 13px; }
+    .row { display: flex; justify-content: space-between; padding: 6px 0; }
+    dt { color: #71717a; }
+    dd { margin: 0; font-family: ui-monospace, monospace; color: #e4e4e7; }
+    a { color: #60a5fa; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Biometric Gateway Service</h1>
+    <div class="status">${statusText}</div>
+    <p>The background gateway service is active. Closing this tab does not stop event ingestion, SQLite persistence, or cloud synchronization.</p>
+    <dl>
+      <div class="row"><dt>Database</dt><dd>${dbText}</dd></div>
+      <div class="row"><dt>Health Check</dt><dd><a href="/health">/health</a></dd></div>
+      <div class="row"><dt>API Base</dt><dd>/api/v1</dd></div>
+      <div class="row"><dt>Device Endpoint</dt><dd>/iclock</dd></div>
+    </dl>
+  </main>
+</body>
+</html>`);
+    }
+
+    return res.status(dbHealth.ok ? 200 : 503).json(payload);
+  });
+
   // Health endpoint remains unauthenticated and reports SQLite readiness without exposing file paths or secrets.
   app.get('/health', (req, res) => {
     const dbHealth = checkDatabaseHealth(databaseConnection);
